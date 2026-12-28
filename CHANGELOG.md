@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-28)
 
 The first release. "Tested" means with one `045e:02fe` receiver, an Xbox One and a Series S controller: mostly with the driver ruxone-us, and in part with the kernel modules ruxone and ruxone-c. `docs/features.md` has the details.
 
@@ -18,3 +18,5 @@ The apps need a driver: ruxone-us, or ruxone or ruxone-c together with the servi
 - Choose when idle controllers are switched off, whether a controller may wake the PC, and which controllers may use a Chatpad (hardware-unverified from the apps, except waking with `ruxonectl`).
 - Show the full firmware and hardware version of a controller, and say when a newer firmware version is known (hardware-unverified in the apps).
 - Two packages for Arch, Fedora, openSUSE and Debian/Ubuntu: `ruxone-apps` for the terminal and `ruxone-controllers` for the desktop.
+
+<!-- commits up to e405cd3392eb404003101c4c17b52d2f3d285af8 -->
