@@ -1,0 +1,4 @@
+# Starts the desktop app for "Download firmware" on a notification.
+[D-BUS Service]
+Name=io.github.ruxone_dev.Controllers
+Exec=/usr/bin/ruxone-controllers --gapplication-service

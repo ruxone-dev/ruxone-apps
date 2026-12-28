@@ -1,0 +1,19 @@
+[package]
+name = "ruxonectl"
+description = "Command-line status and control for the ruxone Xbox wireless receiver drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+clap.workspace = true
+ruxone-client = { path = "../client" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ruxone-fake-service = { path = "../fake-service" }
+
+[lints]
+workspace = true

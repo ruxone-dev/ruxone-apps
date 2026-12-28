@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ruxone TUI
+GenericName=Xbox controller settings
+Comment=Pair, test and set up Xbox controllers in the terminal
+Exec=ruxone-tui
+Icon=input-gaming
+Terminal=true
+Categories=Settings;HardwareSettings;ConsoleOnly;
+Keywords=xbox;controller;gamepad;pair;wireless;

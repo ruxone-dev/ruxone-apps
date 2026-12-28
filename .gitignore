@@ -1,0 +1,6 @@
+/target/
+/captures/
+*.bin
+*.pcap
+*.pcapng
+*.log

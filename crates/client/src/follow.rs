@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! Following the service for as long as an app runs, on a thread: what the
+//! terminal app and the desktop app show comes from here.
+
+use std::time::Duration;
+
+use crate::client::Client;
+use crate::error::ClientError;
+use crate::events::Event;
+use crate::model::Status;
+use crate::wording;
+
+/// The connection to the driver service.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Link {
+    Starting,
+    Up,
+    NoService,
+    UnknownMajor(u32),
+    /// The bus itself failed, or the service could not be read.
+    Lost(String),
+}
+
+impl Link {
+    /// After a read that worked, whatever was before: `None` is no service.
+    pub fn after_read(status: Option<&Status>) -> Self {
+        if status.is_some() {
+            Self::Up
+        } else {
+            Self::NoService
+        }
+    }
+
+    fn after_error(e: ClientError) -> Self {
+        match e {
+            ClientError::UnknownMajor(n) => Self::UnknownMajor(n),
+            ClientError::NoService => Self::NoService,
+            other => Self::Lost(other.to_string()),
+        }
+    }
+
+    /// Title and text of a page in place of the driver's state; `None`
+    /// while there is a state to show.
+    pub fn problem(&self) -> Option<(String, String)> {
+        let (title, text) = match self {
+            Self::Up => return None,
+            Self::Starting => ("Connecting", "Reading the driver's state…".into()),
+            Self::NoService => ("Driver not running", wording::NO_SERVICE_HELP.into()),
+            Self::UnknownMajor(n) => (
+                "Update ruxone-apps",
+                format!("The driver speaks interface version {n}; this app only knows version 1."),
+            ),
+            Self::Lost(e) => ("No connection", format!("The bus connection failed: {e}")),
+        };
+        Some((title.into(), text))
+    }
+
+    /// Why a diagnostics export has no driver state, in fixed words: the
+    /// text of an error could carry anything.
+    pub fn for_export(&self) -> String {
+        match self {
+            Self::Lost(_) => "Lost".into(),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+/// What [`follow`] hands over.
+#[derive(Debug)]
+pub enum Update {
+    /// A read, and the events since the one before; none after a new start.
+    State(Vec<Event>, Option<Status>),
+    /// No read is possible. It tries again.
+    Down(Link),
+}
+
+/// Pause before trying again after an error.
+const AGAIN: Duration = Duration::from_secs(2);
+
+/// Follow the service until `send` returns false, and reconnect after
+/// errors.
+pub fn follow(client: Client, send: impl Fn(Update) -> bool + Send + 'static) {
+    let _ = std::thread::Builder::new()
+        .name("ruxone-follow".into())
+        .spawn(move || {
+            while let Err(e) = follow_once(&client, &send) {
+                if !send(Update::Down(Link::after_error(e))) {
+                    return;
+                }
+                std::thread::sleep(AGAIN);
+            }
+        });
+}
+
+/// Until `send` returns false (`Ok`) or following fails.
+fn follow_once(client: &Client, send: &impl Fn(Update) -> bool) -> Result<(), ClientError> {
+    let mut watcher = client.watch()?;
+    let mut events = Vec::new();
+    while send(Update::State(events, watcher.current().cloned())) {
+        events = watcher.next(None)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_error_has_its_page() {
+        let title = |e| Link::after_error(e).problem().map(|(title, _)| title);
+        for (e, told) in [
+            (ClientError::NoService, "Driver not running"),
+            (ClientError::UnknownMajor(2), "Update ruxone-apps"),
+            (ClientError::Failed("x".into()), "No connection"),
+        ] {
+            assert_eq!(title(e).as_deref(), Some(told));
+        }
+    }
+}

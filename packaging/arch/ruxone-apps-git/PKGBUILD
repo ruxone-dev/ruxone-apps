@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Maintainer: ruxone-apps maintainers <ruxone.dev@gmail.com>
+pkgbase=ruxone-apps-git
+pkgname=('ruxone-apps-git' 'ruxone-controllers-git')
+pkgver=0.1.0.r0.g0000000.g0000000
+pkgrel=1
+url=https://github.com/ruxone-dev/ruxone-apps
+arch=('x86_64')
+license=('GPL-2.0-or-later')
+makedepends=('cargo' 'git' 'gtk4>=1:4.14' 'libadwaita>=1:1.5' 'python')
+checkdepends=('dbus')
+# The build takes the ruxone-ipc crate from ruxone-us, checked out beside it.
+# Local checkouts: file:///absolute/path in RUXONE_APPS_GIT_SOURCE and
+# RUXONE_US_GIT_SOURCE.
+source=("ruxone-apps::git+${RUXONE_APPS_GIT_SOURCE:-https://github.com/ruxone-dev/ruxone-apps.git}"
+  "ruxone-us::git+${RUXONE_US_GIT_SOURCE:-https://github.com/ruxone-dev/ruxone-us.git}")
+sha256sums=('SKIP' 'SKIP')
+
+pkgver() {
+  cd ruxone-apps
+  local version count
+  version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)
+  # Commits of both repositories count, so a change in either is an upgrade.
+  count=$(($(git rev-list --count HEAD) + $(git -C ../ruxone-us rev-list --count HEAD)))
+  printf '%s.r%s.g%s.g%s\n' "${version//-/.}" "$count" "$(git rev-parse --short HEAD)" "$(git -C ../ruxone-us rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd ruxone-apps
+  RUSTUP_TOOLCHAIN=stable cargo fetch --locked --target host-tuple
+}
+
+build() {
+  cd ruxone-apps
+  RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target make build CARGO='cargo --frozen'
+  RUSTUP_TOOLCHAIN=stable scripts/crate-licenses.py ruxonectl ruxone-tui ruxone-notify > LICENSES-apps.txt
+  RUSTUP_TOOLCHAIN=stable scripts/crate-licenses.py ruxone-gui > LICENSES-gui.txt
+}
+
+check() {
+  cd ruxone-apps
+  RUXONE_REQUIRE_DBUS=1 RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target cargo test --frozen --workspace
+}
+
+package_ruxone-apps-git() {
+  pkgdesc='Command line, terminal app and notifications for the ruxone Xbox wireless receiver drivers (development version)'
+  depends=('glibc' 'libgcc' 'ruxone-manager1')
+  optdepends=('ruxone-controllers: desktop app')
+  provides=("ruxone-apps=$pkgver")
+  conflicts=('ruxone-apps')
+  cd ruxone-apps
+  CARGO_TARGET_DIR=target make install-terminal DESTDIR="$pkgdir"
+  install -Dm644 README.md NOTICE.md -t "$pkgdir/usr/share/doc/ruxone-apps/"
+  install -Dm644 ../ruxone-us/NOTICE.md "$pkgdir/usr/share/doc/ruxone-apps/NOTICE-ruxone-us.md"
+  install -Dm644 LICENSES-apps.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSES-rust.txt"
+}
+
+package_ruxone-controllers-git() {
+  pkgdesc='Desktop app for the ruxone Xbox wireless receiver drivers (development version)'
+  depends=('glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'ruxone-manager1')
+  provides=("ruxone-controllers=$pkgver")
+  conflicts=('ruxone-controllers')
+  cd ruxone-apps
+  CARGO_TARGET_DIR=target make install-gui DESTDIR="$pkgdir"
+  install -Dm644 NOTICE.md -t "$pkgdir/usr/share/doc/ruxone-controllers/"
+  install -Dm644 ../ruxone-us/NOTICE.md "$pkgdir/usr/share/doc/ruxone-controllers/NOTICE-ruxone-us.md"
+  install -Dm644 LICENSES-gui.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSES-rust.txt"
+}

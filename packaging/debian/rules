@@ -1,0 +1,35 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-2.0-or-later
+export CARGO_TARGET_DIR = target
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
+
+%:
+	dh $@ --buildsystem=none
+
+override_dh_clean:
+	dh_clean -Xvendor/
+
+override_dh_auto_build:
+	$(MAKE) -C ruxone-apps build CARGO='cargo --frozen'
+	mkdir -p debian/licenses/ruxone-apps debian/licenses/ruxone-controllers
+	ruxone-apps/scripts/crate-licenses.py ruxonectl ruxone-tui ruxone-notify > debian/licenses/ruxone-apps/LICENSES-rust.txt
+	ruxone-apps/scripts/crate-licenses.py ruxone-gui > debian/licenses/ruxone-controllers/LICENSES-rust.txt
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	desktop-file-validate ruxone-apps/data/applications/*.desktop
+	appstreamcli validate --no-net ruxone-apps/data/metainfo/*.xml
+	cd ruxone-apps && RUXONE_REQUIRE_DBUS=1 cargo test --frozen --workspace
+endif
+
+override_dh_auto_install:
+	$(MAKE) -C ruxone-apps install-terminal DESTDIR="$(CURDIR)/debian/ruxone-apps"
+	$(MAKE) -C ruxone-apps install-gui DESTDIR="$(CURDIR)/debian/ruxone-controllers"
+	install -Dm644 ruxone-apps/README.md ruxone-apps/NOTICE.md debian/licenses/ruxone-apps/LICENSES-rust.txt -t "$(CURDIR)/debian/ruxone-apps/usr/share/doc/ruxone-apps/"
+	install -Dm644 ruxone-us/NOTICE.md "$(CURDIR)/debian/ruxone-apps/usr/share/doc/ruxone-apps/NOTICE-ruxone-us.md"
+	install -Dm644 ruxone-apps/NOTICE.md debian/licenses/ruxone-controllers/LICENSES-rust.txt -t "$(CURDIR)/debian/ruxone-controllers/usr/share/doc/ruxone-controllers/"
+	install -Dm644 ruxone-us/NOTICE.md "$(CURDIR)/debian/ruxone-controllers/usr/share/doc/ruxone-controllers/NOTICE-ruxone-us.md"
+
+# Each user turns the notifications on for themselves.
+override_dh_installsystemduser:
+	dh_installsystemduser --no-enable

@@ -1,0 +1,20 @@
+[package]
+name = "ruxone-notify"
+description = "Desktop notifications for the ruxone Xbox wireless receiver drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+clap.workspace = true
+ruxone-client = { path = "../client" }
+serde.workspace = true
+toml = "1"
+zbus.workspace = true
+
+[dev-dependencies]
+ruxone-fake-service = { path = "../fake-service" }
+
+[lints]
+workspace = true

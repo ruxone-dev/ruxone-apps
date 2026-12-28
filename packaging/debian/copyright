@@ -1,0 +1,10 @@
+Upstream: ruxone-apps contributors.
+
+The project is licensed under the GNU General Public License, version 2 or
+(at your option) any later version. Debian systems provide the license text
+in /usr/share/common-licenses/GPL-2. The metainfo file of the desktop app is
+under CC0-1.0.
+
+See NOTICE.md and, for the crates of ruxone-us that the apps contain,
+NOTICE-ruxone-us.md in this directory for provenance. LICENSES-rust.txt has the
+licences and copyright notices of the other Rust libraries in the programs.

@@ -1,0 +1,18 @@
+# systemd user unit: desktop notifications for the ruxone drivers.
+# Install to /usr/lib/systemd/user/; enable with
+#   systemctl --user enable --now ruxone-notify.service
+[Unit]
+Description=Xbox wireless controller notifications (ruxone)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/ruxone-notify
+Restart=on-failure
+RestartSec=10
+# Bad settings (2) and an unknown interface version (8) do not heal by
+# restarting; fix the file, then: systemctl --user restart ruxone-notify
+RestartPreventExitStatus=2 8
+
+[Install]
+WantedBy=graphical-session.target

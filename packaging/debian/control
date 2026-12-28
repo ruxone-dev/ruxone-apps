@@ -1,0 +1,26 @@
+Source: ruxone-apps
+Section: utils
+Priority: optional
+Maintainer: ruxone-apps maintainers <ruxone.dev@gmail.com>
+Build-Depends: appstream, cargo (>= 1.92), dbus-daemon <!nocheck>, debhelper-compat (= 13), desktop-file-utils, libadwaita-1-dev (>= 1.5), libgtk-4-dev (>= 4.14), pkgconf, python3, systemd-dev
+Rules-Requires-Root: no
+Standards-Version: 4.7.3
+Homepage: https://github.com/ruxone-dev/ruxone-apps
+
+Package: ruxone-apps
+Architecture: linux-any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Recommends: ruxone-us | ruxone-manager1
+Suggests: ruxone-controllers
+Description: terminal apps for the ruxone Xbox wireless receiver drivers
+ Status and settings of Xbox controllers that are connected through Microsoft's
+ Xbox Wireless Adapter with a ruxone driver: the command line ruxonectl, the
+ terminal app ruxone-tui and the desktop notifications ruxone-notify.
+
+Package: ruxone-controllers
+Architecture: linux-any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Recommends: ruxone-us | ruxone-manager1
+Description: desktop app for the ruxone Xbox wireless receiver drivers
+ Pair, name, test and tune Xbox controllers that are connected through
+ Microsoft's Xbox Wireless Adapter with a ruxone driver.

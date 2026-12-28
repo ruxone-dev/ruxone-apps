@@ -1,0 +1,91 @@
+# Development
+
+## Parts
+
+| Crate | What |
+| --- | --- |
+| `crates/client` (`ruxone-client`) | Shared core: blocking D-Bus client, view model, events derived from consecutive reads, controller lookup by name or ID, the redacted diagnostics export, the list of known controller firmware (`known_firmware.rs`, each entry with its source and date), the wording every app shows. For the terminal and desktop apps also: following the service (`follow.rs`), tuning changes and Guide lights not reported yet (`edits.rs`, `guide.rs`). |
+| `crates/ctl` (`ruxonectl`) | Command line: `status`, `list`, `pair [--wait]`, `stop-pairing`, `rename`, `disconnect`, `identify`, `rumble`, `trigger-rumble`, `chatpad`, `profile`, `remap`, `tune`, `wake`, `idle`, `watch`; `--json` everywhere. |
+| `crates/tui` (`ruxone-tui`) | Terminal app: Overview (controllers, receiver, selected controller with its drawing lit from live input, battery, Guide light, trigger rumble and the Chatpad switch; wake with the Guide button, idle time), Tune (stick deadzones, outer edges, curves and invert Y, trigger ranges, rumble strength and the Guide light, with a live picture of the chosen stick or trigger: where it is pushed and where games get it with the settings shown; `0` default, `u` undo), Test (rumble, live input from the controller's evdev node), Advanced (firmware, channel, slots, event log, redacted diagnostics export); pairing with countdown, identify, rename, disconnect, toasts. |
+| `crates/gui` (`ruxone-controllers`) | Desktop app, GTK4 and libadwaita (app id `io.github.ruxone_dev.Controllers`): sidebar with the receiver and controllers, a controller page around the drawing (lit from live input), identify, Guide light, trigger rumble, the Chatpad switch, stick and trigger tuning with a live stick preview, profiles and button remapping, pairing dialog with countdown, wake with the Guide button and idle time, status pages for blocking states, the firmware download with Microsoft's terms, a receiver page with the event log and the diagnostics export. Collapses to one pane below 760 px. Needs GTK 4.14 and libadwaita 1.5. |
+| `crates/notify` (`ruxone-notify`) | Desktop notifications as a systemd user service (`data/systemd/ruxone-notify.service`): pairing done or timed out, receiver removed, firmware missing, driver error (at most one per 10 min), authentication failed, battery low (or critical, once a driver reports it), with "Download firmware…" where the desktop app is installed; connect/disconnect off by default. |
+| `crates/fake-service` | Development only, never packaged: serves the interface with scripted scenarios (`two-pads`, `low-battery`, `busy`, `no-firmware`, …), so the apps can be tried without a receiver; `--backend` and `--features` serve as `ruxoned` does with a kernel driver that has only some features. |
+
+## Installed files
+
+| Installed paths | Purpose |
+| --- | --- |
+| `/usr/bin/ruxonectl`, `/usr/bin/ruxone-tui`, `/usr/share/applications/ruxone-tui.desktop` | Command line, terminal app and its launcher entry |
+| `/usr/bin/ruxone-controllers`, `/usr/share/applications/io.github.ruxone_dev.Controllers.desktop`, `/usr/share/metainfo/io.github.ruxone_dev.Controllers.metainfo.xml`, `/usr/share/dbus-1/services/io.github.ruxone_dev.Controllers.service`, `/usr/share/icons/hicolor/scalable/apps/io.github.ruxone_dev.Controllers.svg`, `/usr/share/icons/hicolor/symbolic/apps/io.github.ruxone_dev.Controllers-symbolic.svg` | Desktop app, its launcher entry, its description for software centres, the file that lets D-Bus start it for a notification, and its icon |
+| `/usr/bin/ruxone-notify`, `/usr/lib/systemd/user/ruxone-notify.service` | Notifications in the user session |
+
+`make install DESTDIR=/path/to/staging` stages the files. `make install-terminal` and `make install-gui` stage the two packages separately; [packaging](../packaging/README.md) has the recipes. The fake service is never installed.
+
+## What was tested
+
+With real controllers, on one `045e:02fe` receiver:
+
+| When, with what | Tested |
+| --- | --- |
+| 2026-12-02, `ruxone-us` in a test VM, Xbox One and Series S | `ruxonectl`: status, list, pair, rename, rumble, disconnect and watch. TUI: overview, advanced view and live input test. `ruxone-notify`: pairing, pairing timeout, driver stop and receiver removal |
+| 2026-12-02, `ruxone-us` on a PC without a VM (Hyprland, swaync) | TUI as the active local user, without a password prompt: pair, rename, rumble, disconnect, export, live input test, and the screens for receiver and driver problems with recovery. `ruxone-notify` through the real notification daemon: paired, no controller found, receiver removed, driver stopped |
+| 2026-12-18, `ruxone-us` in a test VM, Series S | Remapping, switching a profile while a button is held, tuning with `ruxonectl` and in the TUI, the TUI's live input and stick preview |
+| 2026-12-21, the kernel modules `ruxone` and `ruxone-c` through `ruxoned` in a test VM, Series S | Receiver and battery status, the pairing window, renaming, rumble and Guide light. The desktop app and `ruxone-notify` only started and read the controller list |
+| 2026-12-22, `ruxone-us` on a PC without a VM, Xbox One and Series S | Desktop app: with either controller's page open, both were switched off and came back in the opposite order. The app showed the same controller again, with live input from it |
+| 2026-12-23, `ruxone-us` on a PC without a VM (Hyprland, swaync), Xbox One and Series S | Desktop app: firmware download from Microsoft with the password typed in a terminal (this desktop has no password dialog, and the app names the command), diagnostics export, menu icon, input drawing and its text, Identify, Guide light, pairing window, button map, stick deadzone, outer edge and curve, turning off, and the name after a reconnect. `ruxone-tui`: Identify, turning off, and the name after a reconnect. `ruxonectl`: Identify, button map, pairing time and features. `ruxone-notify`: the firmware notification and its button |
+| 2026-12-26, `ruxone` and `ruxone-c` through `ruxoned` on a laptop without a VM (Fedora 45), Xbox One and Series S | `ruxonectl status`, and Identify in `ruxone-tui` for each controller. Names and settings kept after a reconnect. With `ruxone-c` also the firmware download in the desktop app |
+| 2026-12-26 and 2026-12-27, the kernel module `ruxone` through `ruxoned` on a PC without a VM (Arch), Xbox One and Series S | Desktop app: live input; which controller was not recorded. TUI, with the Series S: the drawing on the Overview and in Test follows A, LT and the left stick, with numbers in Test, and the dot in Tune follows the stick |
+| 2026-12-27, the kernel module `ruxone` through `ruxoned` on the same PC (swaync), packages 0.1.0-2, Series S | Desktop app: rename, pair, no controller found, a new profile with a deadzone and a button, change and remove it, Guide light. TUI: Guide light. Each app showed the light set in the other, also after the controller was off and on. Both showed five unplugs of the receiver as "No receiver", never as a lost connection. `ruxone-notify`: paired, no controller found, receiver removed. On two replugs and after a sleep it told of a problem that was none; the wrong state came from `ruxoned` |
+| 2026-12-27, `ruxone-us` on the same PC (swaync), packages 0.1.0-3, Series S | Desktop app: rename, pair, no controller found, a new profile with a deadzone and a button, change and remove it, Guide light. TUI: Guide light. `ruxone-notify`: paired, no controller found, driver stopped, and receiver removed in two unplugs. In five later unplugs it said once that the driver had stopped and four times nothing; with packages 0.1.0-4, which have the fix, five more gave the right one each. The same day with the kernel module `ruxone` and a newer `ruxoned`: five unplugs gave one notification each, the replugs and a sleep none |
+| 2026-12-27, the kernel module `ruxone-c` through `ruxoned` on the same PC (swaync), packages 0.1.0-4, Series S | Desktop app: rename, pair, no controller found, a new profile with a deadzone and a button, change and remove it, Guide light. TUI: Guide light. `ruxone-notify`: paired, no controller found, receiver removed; nothing on five replugs and after a sleep |
+| 2026-12-27 and 2026-12-28, `ruxone` and `ruxone-c` through `ruxoned` on a laptop without a VM, from the packages for Arch and Ubuntu (Xubuntu 26.10), Xbox One and Series S | The packages were installed and removed, and `ruxonectl status` showed both controllers. On Xubuntu also Identify in `ruxone-tui` for each controller, and the names were kept over a sleep |
+| 2026-12-28, `ruxone-us` and then `ruxone-c` through `ruxoned` on the PC of 2026-12-27 (swaync), packages of 4c0f543, Series S | Desktop app: started from the menu, showed the controller. With `ruxone-c`, both apps showed the unplugged receiver as "No receiver", and `ruxone-notify` told of it once |
+
+[Features by driver](features.md) sorts the results by feature.
+
+**With the fake service only:** everything else, including the battery notifications: they were seen on that desktop, but with a pretend low battery.
+
+**Not seen yet with a kernel module:** the live stick preview in `ruxone-controllers`, and with `ruxone-c` live input and the preview in either app. Tuning, profiles and button maps through `ruxoned` with `ruxone-c` were tested with a script over D-Bus, not with these programs ([results](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/compatibility.md#kernel-service-ruxoned)).
+
+## Trying it without hardware
+
+```sh
+cargo build
+target/debug/ruxone-fake-service two-pads &     # session bus
+target/debug/ruxonectl --session status
+target/debug/ruxonectl --session pair --wait    # a fake controller pairs after 3 s
+target/debug/ruxone-tui --session
+target/debug/ruxone-controllers --session
+```
+
+To see the apps with a driver that lacks features (interface 1.10, `Features`):
+
+```sh
+target/debug/ruxone-fake-service two-pads --backend ruxone --features pairing,input,rumble,serial,names &
+```
+
+The service refuses the rest, as `ruxoned` does. It adds `names` with `serial`, `preview` with `input` and `rumble-strength`, and tuning, profiles and button map with all three. The apps read the list once per read of the service, grey out or hide what is missing with a short reason, and do not call it. A service without the list (1.9 and older) counts as offering everything.
+
+`ruxone-fake-service no-firmware` offers the firmware download and answers it after 3 s. Nothing is downloaded or written. `--install download` (or `mismatch`, `exists`) lets it fail, `--install none` is a service without it. The app asks by itself only once: remove `~/.config/ruxone/firmware-asked` to see the question again.
+
+`ruxone-fake-service --idle-power-off 20` has an idle time that was fixed when the driver was started, so the apps only show it. The fake service never switches a controller off by itself.
+
+`ruxone-fake-service versions` has interface 1.15 and one controller with an old firmware, a hardware version and a link without encryption. It accepts every change and makes none.
+
+`ruxone-fake-service cycle` steps the receiver through every state; `RUXONE_FAKE_INPUT=/dev/input/eventN` gives the fake controllers an input device for the Test view.
+
+## Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The workspace depends on the `ruxone-ipc` crate of a sibling `../ruxone-us` checkout. At run time the apps also work with an older driver service: the input test needs 1.1, `ruxonectl wake` 1.3, trigger rumble 1.6; several receivers are shown with 1.7, tuning and the kept Guide light need 1.8, profiles and button remapping 1.9, the list of what the driver offers 1.10, identify 1.11, the firmware download 1.12, the idle time 1.13, the note about a link without encryption 1.14, the full firmware version and the hardware version 1.15, the Chatpad switch 1.16. Tests that need a bus start a private `dbus-daemon` and are skipped when it is not installed; the desktop app's window test also needs a display and is skipped without one. `RUXONE_REQUIRE_DBUS=1 RUXONE_REQUIRE_DISPLAY=1 xvfb-run -a cargo test --workspace` runs them all without a desktop and fails instead of skipping.
+
+`Check` on GitHub runs the same with both variables on every pull request and every push to `main`.
+
+### CI and ruxone-us
+
+CI checks out `main` of ruxone-us next to this repository. It needs no key, because ruxone-us is public.

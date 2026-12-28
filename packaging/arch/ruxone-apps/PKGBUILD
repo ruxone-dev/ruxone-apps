@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Maintainer: ruxone-apps maintainers <ruxone.dev@gmail.com>
+pkgbase=ruxone-apps
+pkgname=('ruxone-apps' 'ruxone-controllers')
+pkgver=0.1.0
+pkgrel=1
+url=https://github.com/ruxone-dev/ruxone-apps
+arch=('x86_64')
+license=('GPL-2.0-or-later')
+makedepends=('cargo' 'gtk4>=1:4.14' 'libadwaita>=1:1.5' 'python')
+checkdepends=('dbus')
+# Made by packaging/make-source.sh. Point it at the release before submitting to AUR.
+source=("$pkgbase-$pkgver.tar.gz")
+sha256sums=('REPLACE_WITH_RELEASE_SHA256')
+
+prepare() {
+  cd "$pkgbase-$pkgver/ruxone-apps"
+  RUSTUP_TOOLCHAIN=stable cargo fetch --locked --target host-tuple
+}
+
+build() {
+  cd "$pkgbase-$pkgver/ruxone-apps"
+  RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target make build CARGO='cargo --frozen'
+  RUSTUP_TOOLCHAIN=stable scripts/crate-licenses.py ruxonectl ruxone-tui ruxone-notify > LICENSES-apps.txt
+  RUSTUP_TOOLCHAIN=stable scripts/crate-licenses.py ruxone-gui > LICENSES-gui.txt
+}
+
+check() {
+  cd "$pkgbase-$pkgver/ruxone-apps"
+  RUXONE_REQUIRE_DBUS=1 RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target cargo test --frozen --workspace
+}
+
+package_ruxone-apps() {
+  pkgdesc='Command line, terminal app and notifications for the ruxone Xbox wireless receiver drivers'
+  depends=('glibc' 'libgcc' 'ruxone-manager1')
+  optdepends=('ruxone-controllers: desktop app')
+  conflicts=('ruxone-apps-git')
+  cd "$pkgbase-$pkgver/ruxone-apps"
+  CARGO_TARGET_DIR=target make install-terminal DESTDIR="$pkgdir"
+  install -Dm644 README.md NOTICE.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 ../ruxone-us/NOTICE.md "$pkgdir/usr/share/doc/$pkgname/NOTICE-ruxone-us.md"
+  install -Dm644 LICENSES-apps.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSES-rust.txt"
+}
+
+package_ruxone-controllers() {
+  pkgdesc='Desktop app for the ruxone Xbox wireless receiver drivers'
+  depends=('glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'ruxone-manager1')
+  conflicts=('ruxone-controllers-git')
+  cd "$pkgbase-$pkgver/ruxone-apps"
+  CARGO_TARGET_DIR=target make install-gui DESTDIR="$pkgdir"
+  install -Dm644 NOTICE.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 ../ruxone-us/NOTICE.md "$pkgdir/usr/share/doc/$pkgname/NOTICE-ruxone-us.md"
+  install -Dm644 LICENSES-gui.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSES-rust.txt"
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Drawn from scratch for ruxone. No Microsoft logo. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#222222" fill-rule="evenodd" d="M 4.5 3C2.8 3 1.9 3.8 1.4 5.200C0.7 7.2 0.2 9.5 0.2 11.300C0.2 12.5 0.9 13.2 1.9 13.200C2.9 13.2 3.6 12.5 4.2 11.500C4.7 10.7 5.2 10.3 6 10.300L10 10.300C10.8 10.3 11.3 10.7 11.8 11.500C12.4 12.5 13.1 13.2 14.1 13.200C15.1 13.2 15.8 12.5 15.8 11.300C15.8 9.5 15.3 7.2 14.6 5.200C14.1 3.8 13.2 3 11.5 3ZM 4 5h1v1h1v1h-1v1h-1v-1h-1v-1h1ZM 11 5.500a 1 1 0 1 1 0 2a 1 1 0 1 1 0 -2Z"/>
+</svg>

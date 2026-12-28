@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ruxone Controllers
+Comment=Pair, test and set up Xbox controllers on the Xbox Wireless Adapter
+Exec=ruxone-controllers
+Icon=io.github.ruxone_dev.Controllers
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=xbox;controller;gamepad;pair;wireless;
+StartupNotify=true

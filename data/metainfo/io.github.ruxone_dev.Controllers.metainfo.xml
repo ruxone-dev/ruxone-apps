@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ruxone_dev.Controllers</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <name>ruxone Controllers</name>
+  <summary>Set up Xbox controllers on the Xbox Wireless Adapter</summary>
+  <description>
+    <p>Pair, name, test and tune Xbox controllers that are connected through Microsoft's Xbox Wireless Adapter.</p>
+    <ul>
+      <li>See the receiver, the connected controllers and their batteries</li>
+      <li>Watch buttons, sticks and triggers live on a drawing of the controller</li>
+      <li>Set the Guide light, stick and trigger tuning and rumble strength</li>
+      <li>Keep several profiles for each controller and remap its buttons</li>
+    </ul>
+    <p>It needs a ruxone driver, for example ruxone-us, and shows no controllers without one.</p>
+  </description>
+  <developer id="io.github.ruxone_dev">
+    <name>ruxone contributors</name>
+  </developer>
+  <launchable type="desktop-id">io.github.ruxone_dev.Controllers.desktop</launchable>
+  <icon type="stock">io.github.ruxone_dev.Controllers</icon>
+  <categories>
+    <category>Settings</category>
+    <category>HardwareSettings</category>
+  </categories>
+  <url type="homepage">https://github.com/ruxone-dev/ruxone-apps</url>
+  <url type="bugtracker">https://github.com/ruxone-dev/ruxone-apps/issues</url>
+  <provides>
+    <binary>ruxone-controllers</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-22"/>
+  </releases>
+</component>

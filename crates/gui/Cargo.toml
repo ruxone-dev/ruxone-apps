@@ -1,0 +1,22 @@
+[package]
+name = "ruxone-gui"
+description = "Desktop app (GTK4, libadwaita) for the ruxone Xbox wireless receiver drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "ruxone-controllers"
+path = "src/main.rs"
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+ruxone-client = { path = "../client", features = ["input"] }
+
+[dev-dependencies]
+ruxone-fake-service = { path = "../fake-service" }
+
+[lints]
+workspace = true
