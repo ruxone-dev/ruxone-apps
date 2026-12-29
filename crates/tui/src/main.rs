@@ -158,7 +158,7 @@ fn run(
             receive(msg, client, tx, &mut app);
             dirty = true;
         }
-        app.tick();
+        app.tick(Instant::now());
         if let Some(t) = app.input.as_mut() {
             dirty |= t.poll();
         }

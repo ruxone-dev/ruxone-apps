@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,8 @@ const INPUT_RETRY: Duration = Duration::from_secs(3);
 const LOG_LINES: usize = 500;
 /// A number that did not change for this long is sent.
 const RESTS: Duration = Duration::from_millis(300);
+/// How long the closed window waits for changed settings to be saved.
+const LAST_CHANGES: Duration = Duration::from_secs(2);
 /// A question asked for from outside waits this long for the service.
 const WANTED_FOR: Duration = Duration::from_secs(30);
 
@@ -266,6 +269,8 @@ pub struct Ui {
     exports: Option<PathBuf>,
     /// Tuning changes not yet reported by the service.
     tune: RefCell<Edits>,
+    /// The window was closed and saves the last changes, until then at most.
+    closing: Cell<Option<Instant>>,
     /// The percentage rows on the page, to keep a range apart from its
     /// partner as either end moves.
     tune_rows: RefCell<HashMap<Setting, adw::SpinRow>>,
@@ -275,6 +280,8 @@ pub struct Ui {
     /// Calls that wait for a controller's settings on their way, by path
     /// (see [`Ui::change_profile`]).
     after_settings: RefCell<Vec<(String, Action)>>,
+    /// Shared with each of those calls while it runs.
+    after_settings_runs: Arc<()>,
     /// Numbers the pauses.
     pauses: Cell<u32>,
     /// The list of buttons is unfolded; kept across rebuilds.
@@ -391,6 +398,14 @@ impl Ui {
             })
             .build();
         ui.window.add_action_entries([download]);
+        let me = Rc::downgrade(&ui);
+        ui.window.connect_close_request(move |_| {
+            if me.upgrade().is_some_and(|ui| ui.save_and_close()) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
         let updates = ui.tx.clone();
         follow(ui.client.clone(), move |u| {
             updates.send(Msg::Service(u)).is_ok()
@@ -502,9 +517,11 @@ impl Ui {
             firmware_wanted: Cell::new(None),
             exports,
             tune: RefCell::new(Edits::default()),
+            closing: Cell::new(None),
             tune_rows: RefCell::new(HashMap::new()),
             tune_holding: RefCell::new(HashMap::new()),
             after_settings: RefCell::default(),
+            after_settings_runs: Arc::default(),
             pauses: Cell::new(0),
             remap_open: Cell::new(false),
             result: RefCell::new(None),
@@ -559,7 +576,10 @@ impl Ui {
                 Msg::Done(result) => self.show_result(result),
                 Msg::Lit(path, light, result) => {
                     let ok = result.is_ok();
-                    self.model.borrow_mut().guide_lights.done(&path, light, ok);
+                    self.model
+                        .borrow_mut()
+                        .guide_lights
+                        .done(&path, light, ok, Instant::now());
                     self.show_result(result);
                     // One chosen meanwhile.
                     if !self.guide_holding.borrow().contains_key(&path) {
@@ -592,7 +612,9 @@ impl Ui {
                     self.toast_result(&e.to_string(), false);
                 }
                 Msg::Tuned(path, changes, result) => {
-                    self.tune.borrow_mut().done(&path, &changes, result.is_ok());
+                    self.tune
+                        .borrow_mut()
+                        .done(&path, &changes, result.is_ok(), Instant::now());
                     if let Err(e) = result {
                         self.toast_result(&e.to_string(), false);
                         // The rows show the service's values again.
@@ -606,6 +628,14 @@ impl Ui {
             }
             changed = true;
         }
+        {
+            let (m, now) = (&mut *self.model.borrow_mut(), Instant::now());
+            let light = m.guide_lights.expire(m.status.as_ref(), now);
+            if self.tune.borrow_mut().expire(now) || light {
+                m.shown = None;
+                changed = true;
+            }
+        }
         if changed {
             self.refresh();
         }
@@ -614,6 +644,46 @@ impl Ui {
         self.paint_preview();
         self.update_pairing();
         self.update_firmware();
+        self.finish_closing();
+    }
+
+    /// The window is being closed: send what was changed last without
+    /// waiting for it to rest. True if that takes a moment; the window is
+    /// hidden and goes with [`Ui::finish_closing`].
+    fn save_and_close(&self) -> bool {
+        self.tune_holding.borrow_mut().clear();
+        self.send_waiting_tuning();
+        let lights = std::mem::take(&mut *self.guide_holding.borrow_mut());
+        for path in lights.keys() {
+            self.send_guide_light(path);
+        }
+        if !self.saving() {
+            return false;
+        }
+        self.closing.set(Some(Instant::now() + LAST_CHANGES));
+        self.window.set_visible(false);
+        true
+    }
+
+    /// Whether a changed setting is on its way to the driver.
+    fn saving(&self) -> bool {
+        self.tune.borrow().saving()
+            || !self.model.borrow().guide_lights.paths().is_empty()
+            || !self.after_settings.borrow().is_empty()
+            || Arc::strong_count(&self.after_settings_runs) > 1
+    }
+
+    fn finish_closing(&self) {
+        let Some(end) = self.closing.get() else {
+            return;
+        };
+        if self.window.is_visible() {
+            // Started again meanwhile.
+            self.closing.set(None);
+        } else if !self.saving() || Instant::now() >= end {
+            self.closing.set(None);
+            self.window.destroy();
+        }
     }
 
     fn toast(&self, text: &str) {
@@ -1951,6 +2021,11 @@ impl Ui {
             ready
         };
         for (path, f) in ready {
+            let runs = self.after_settings_runs.clone();
+            let f = move |client: &Client| {
+                let _runs = runs;
+                f(client)
+            };
             if !self.start_call(f) {
                 self.tune.borrow_mut().left(&path, false, Instant::now());
                 self.model.borrow_mut().shown = None;
@@ -1982,7 +2057,9 @@ impl Ui {
             }
         });
         if !started {
-            self.tune.borrow_mut().done(path, &changes, false);
+            self.tune
+                .borrow_mut()
+                .done(path, &changes, false, Instant::now());
             self.model.borrow_mut().shown = None;
         }
     }
@@ -2075,7 +2152,7 @@ impl Ui {
         });
         if !started {
             let m = &mut *self.model.borrow_mut();
-            m.guide_lights.done(path, light, false);
+            m.guide_lights.done(path, light, false, Instant::now());
             m.shown = None;
         }
     }
@@ -4530,6 +4607,66 @@ mod tests {
         ui.window.close();
     }
 
+    /// A percentage and a brightness are sent once they rest. A window closed
+    /// before that saves them first, and is gone then.
+    fn the_last_change_is_saved(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let _svc = FakeService::start(
+            Some(&bus.address),
+            scenario("two-pads").unwrap(),
+            Behaviour::default(),
+        )
+        .unwrap();
+        let ui = Ui::open_for_test(app, &bus, 2);
+        let change = |deadzone: f64, level: f64| {
+            let row = ui.tune_rows.borrow()[&Setting::LeftInner].clone();
+            row.set_value(deadzone);
+            let row = ui
+                .widgets()
+                .into_iter()
+                .find(|w| w.widget_name() == "rx-guide-level")
+                .and_downcast::<adw::SpinRow>()
+                .unwrap();
+            row.set_value(level);
+        };
+        let saved = || {
+            let c = ui.selected().unwrap();
+            (c.tuning.get(Setting::LeftInner), c.tuning.guide)
+        };
+        let open = || {
+            app.windows()
+                .iter()
+                .any(|w| *w == *ui.window.upcast_ref::<gtk::Window>())
+        };
+        turn("the page", || !ui.tune_rows.borrow().is_empty());
+        change(7.0, 9.0);
+        ui.window.close();
+        // Started again before it is gone: it stays.
+        assert!(open() && !ui.window.is_visible());
+        ui.window.present();
+        turn("the changes", || {
+            saved() == (TuneValue::Percent(7), Some((1, 47)))
+        });
+        rest(RESTS);
+        assert!(open() && ui.window.is_visible() && ui.closing.get().is_none());
+        change(12.0, 3.0);
+        ui.window.close();
+        turn("the window to go", || !open());
+        turn("the last changes", || {
+            saved() == (TuneValue::Percent(12), Some((1, 10)))
+        });
+        // A profile change or a reset that waited for them counts, too.
+        assert!(!ui.saving());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        ui.call_after_settings("/none", move |_| {
+            let _ = wait.recv();
+            Msg::Done(Ok(String::new()))
+        });
+        assert!(ui.saving());
+        go.send(()).unwrap();
+        turn("the call", || !ui.saving());
+    }
+
     /// A page is rebuilt with every change of the service's state, so what
     /// a rebuild leaves behind adds up for as long as the app runs.
     fn old_pages_are_freed(app: &adw::Application) {
@@ -4628,6 +4765,7 @@ mod tests {
         ready_with_a_warning(&app);
         idle_time(&app);
         guide_light_is_the_kept_one(&app);
+        the_last_change_is_saved(&app);
         old_pages_are_freed(&app);
         firmware_is_asked_for_once(&app);
         firmware_is_asked_for_from_outside(&app);

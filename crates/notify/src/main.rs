@@ -71,7 +71,10 @@ fn main() -> ExitCode {
     let address = cli.notify_address;
     if let Err(e) = std::thread::Builder::new()
         .name("ruxone-deliver".into())
-        .spawn(move || deliver(Desktop::new(address), &rx))
+        .spawn(move || {
+            let mut desktop = Desktop::new(address);
+            deliver(|note| desktop.notify(note), &rx);
+        })
     {
         eprintln!("ruxone-notify: cannot start: {e}");
         return ExitCode::from(exit::ERROR);
@@ -218,7 +221,7 @@ fn lasting(kind: Kind) -> bool {
 const KEEP: Duration = Duration::from_secs(120);
 const RETRY: Duration = Duration::from_secs(5);
 
-fn deliver(mut desktop: Desktop, rx: &Receiver<Note>) {
+fn deliver(mut notify: impl FnMut(&Note) -> Result<(), &'static str>, rx: &Receiver<Note>) {
     let mut waiting: Vec<(Note, Instant)> = Vec::new();
     loop {
         let next = if waiting.is_empty() {
@@ -230,14 +233,15 @@ fn deliver(mut desktop: Desktop, rx: &Receiver<Note>) {
             Ok(note) => {
                 // An older one still waiting must not replace it later.
                 waiting.retain(|(n, _)| n.key() != note.key());
-                if let Err(e) = desktop.notify(&note) {
+                if let Err(e) = notify(&note) {
                     eprintln!("ruxone-notify: cannot send {}: {e}", note.kind.as_str());
                     if lasting(note.kind) {
                         waiting.push((note, Instant::now()));
                     }
-                } else {
-                    eprintln!("ruxone-notify: sent {}", note.kind.as_str());
+                    // The others would fail as well now.
+                    continue;
                 }
+                eprintln!("ruxone-notify: sent {}", note.kind.as_str());
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -245,7 +249,7 @@ fn deliver(mut desktop: Desktop, rx: &Receiver<Note>) {
         waiting.retain(|(_, since)| since.elapsed() < KEEP);
         let mut still = Vec::new();
         for (note, since) in waiting.drain(..) {
-            match desktop.notify(&note) {
+            match notify(&note) {
                 Ok(()) => eprintln!("ruxone-notify: sent {} (late)", note.kind.as_str()),
                 Err(_) => still.push((note, since)),
             }
@@ -386,6 +390,38 @@ fn category_hint(kind: Kind) -> &'static str {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// One try for a note that just failed; the next ones come later. A note
+    /// that arrives brings the ones waiting along.
+    #[test]
+    fn a_failed_note_waits_for_its_next_try() {
+        let note = |kind, about: &str| Note {
+            kind,
+            summary: String::new(),
+            body: String::new(),
+            urgency: rules::Urgency::Normal,
+            about: about.into(),
+            download: false,
+        };
+        let (tx, rx) = mpsc::channel();
+        for about in ["a", "b", "c"] {
+            tx.send(note(Kind::BatteryLow, about)).unwrap();
+        }
+        drop(tx);
+        let mut tried = String::new();
+        deliver(
+            |n| {
+                tried.push_str(&n.about);
+                if n.about == "c" || tried.contains('c') {
+                    Ok(())
+                } else {
+                    Err("no notification server")
+                }
+            },
+            &rx,
+        );
+        assert_eq!(tried, "abcab");
+    }
 
     #[test]
     fn a_config_problem_does_not_repeat_what_was_typed() {

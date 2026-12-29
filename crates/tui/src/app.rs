@@ -467,9 +467,12 @@ impl App {
     }
 
     /// Called every loop pass: restarts a failed input test after a while
-    /// (access may be granted later, the node may come back).
-    pub fn tick(&mut self) {
+    /// (access may be granted later, the node may come back), and shows a
+    /// setting that another app replaced.
+    pub fn tick(&mut self, now: Instant) {
         self.sync_input();
+        self.tune.expire(now);
+        self.guide_lights.expire(self.status.as_ref(), now);
     }
 
     /// The Tune view's preview of the selected controller, when the
@@ -543,9 +546,9 @@ impl App {
         }
         match action {
             Action::GuideLight(c, light) => {
-                self.guide_lights.done(&c.path, *light, result.is_ok());
+                self.guide_lights.done(&c.path, *light, result.is_ok(), now);
             }
-            Action::Tune(c, sent) => self.tune.done(&c.path, sent, result.is_ok()),
+            Action::Tune(c, sent) => self.tune.done(&c.path, sent, result.is_ok(), now),
             Action::Profile(c, _) => self.tune.left(&c.path, result.is_ok(), now),
             _ => {}
         }
