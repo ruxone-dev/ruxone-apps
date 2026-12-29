@@ -143,6 +143,10 @@ impl Edits {
         }
         if let Some(m) = self.sent.get_mut(path) {
             m.retain(|s, v| !changes.contains(&(*s, *v)));
+            // An earlier call may still wait for its report.
+            if !m.is_empty() {
+                self.ended.insert(path.to_owned(), now);
+            }
         }
         self.wanted.retain(|_, w| !w.is_empty());
     }
@@ -369,6 +373,20 @@ mod tests {
             e.next(P).unwrap(),
             [(LeftInner, Percent(9)), (LeftOuter, Percent(80))]
         );
+    }
+
+    #[test]
+    fn a_refused_call_does_not_keep_an_earlier_value() {
+        let now = Instant::now();
+        let mut e = Edits::default();
+        for (setting, ok) in [(LeftInner, true), (LeftOuter, false)] {
+            e.want(P, setting, Percent(9));
+            let call = e.next(P).unwrap();
+            e.done(P, &call, ok, now);
+        }
+        assert!(!e.expire(now));
+        assert!(e.expire(now + SETTING_ARRIVES));
+        assert!(e.wanted.is_empty());
     }
 
     #[test]
