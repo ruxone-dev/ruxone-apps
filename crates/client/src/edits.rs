@@ -99,6 +99,11 @@ impl Edits {
         Some(changes)
     }
 
+    /// Whether a call runs for any controller.
+    pub fn saving(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     /// Whether a call runs for this controller.
     pub fn running(&self, path: &str) -> bool {
         self.running.contains(path)
