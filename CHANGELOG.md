@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 (2026-12-29)
+
+### Fixes
+
+- Wait before sending a failed notification again [af5e740]
+- Show a setting that another app changed at the same time [2ed95d5]
+- Save a percentage or brightness changed just before the window closes [7cfae37]
+
+<!-- commits up to d01413c7a19221246478316f1decb6e1da2b2b89 -->
+
 ## 0.1.0 (2026-12-28)
 
 The first release. "Tested" means with one `045e:02fe` receiver, an Xbox One and a Series S controller: mostly with the driver ruxone-us, and in part with the kernel modules ruxone and ruxone-c. `docs/features.md` has the details.

@@ -4,7 +4,7 @@
 %{!?dist:%global dist .opensuse}
 %endif
 Name:           ruxone-apps
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Terminal apps for the ruxone Xbox wireless receiver drivers
 License:        GPL-2.0-or-later
@@ -95,5 +95,5 @@ RUXONE_REQUIRE_DBUS=1 CARGO_TARGET_DIR=target cargo test --frozen --workspace
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.ruxone_dev.Controllers-symbolic.svg
 
 %changelog
-* Mon Dec 28 2026 ruxone-apps maintainers <ruxone.dev@gmail.com> - 0.1.0-1
+* Tue Dec 29 2026 ruxone-apps maintainers <ruxone.dev@gmail.com> - 0.1.1-1
 - See CHANGELOG.md in the source archive.
