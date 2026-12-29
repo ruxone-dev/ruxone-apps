@@ -1,6 +1,6 @@
 # Distribution packaging
 
-Each release has the packages for Arch, Fedora 45, openSUSE Tumbleweed, Debian testing and Ubuntu 26.04. No distribution's repository has them yet, nor the AUR. `Package` on GitHub builds every recipe in a clean container (`packaging/ci-build.sh`) and keeps the packages as downloads of the run for 3 days, for a release, when started by hand and for a pull request that changes packaging files. Before you merge a change to packaging files, `Cargo.lock` or a `Cargo.toml`, run `ruxone-tools/ci/run-local.py ruxone-apps package` in the directory above: it does the same on your own machine. The downloads of a run are unsigned test builds, not releases.
+Each release has the packages for Arch, Fedora 45, openSUSE Tumbleweed, Debian testing and Ubuntu 26.04. Fedora 44 and 45 also get them [from COPR](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/install.md#fedora-from-copr). No distribution's own repository has them yet, nor the AUR. `Package` on GitHub builds every recipe in a clean container (`packaging/ci-build.sh`) and keeps the packages as downloads of the run for 3 days, for a release, when started by hand and for a pull request that changes packaging files. Before you merge a change to packaging files, `Cargo.lock` or a `Cargo.toml`, run `ruxone-tools/ci/run-local.py ruxone-apps package` in the directory above: it does the same on your own machine. The downloads of a run are unsigned test builds, not releases.
 
 | Package | Contents |
 | --- | --- |
