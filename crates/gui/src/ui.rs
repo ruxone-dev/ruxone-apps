@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -279,6 +280,8 @@ pub struct Ui {
     /// Calls that wait for a controller's settings on their way, by path
     /// (see [`Ui::change_profile`]).
     after_settings: RefCell<Vec<(String, Action)>>,
+    /// Shared with each of those calls while it runs.
+    after_settings_runs: Arc<()>,
     /// Numbers the pauses.
     pauses: Cell<u32>,
     /// The list of buttons is unfolded; kept across rebuilds.
@@ -518,6 +521,7 @@ impl Ui {
             tune_rows: RefCell::new(HashMap::new()),
             tune_holding: RefCell::new(HashMap::new()),
             after_settings: RefCell::default(),
+            after_settings_runs: Arc::default(),
             pauses: Cell::new(0),
             remap_open: Cell::new(false),
             result: RefCell::new(None),
@@ -666,6 +670,7 @@ impl Ui {
         self.tune.borrow().saving()
             || !self.model.borrow().guide_lights.paths().is_empty()
             || !self.after_settings.borrow().is_empty()
+            || Arc::strong_count(&self.after_settings_runs) > 1
     }
 
     fn finish_closing(&self) {
@@ -2016,6 +2021,11 @@ impl Ui {
             ready
         };
         for (path, f) in ready {
+            let runs = self.after_settings_runs.clone();
+            let f = move |client: &Client| {
+                let _runs = runs;
+                f(client)
+            };
             if !self.start_call(f) {
                 self.tune.borrow_mut().left(&path, false, Instant::now());
                 self.model.borrow_mut().shown = None;
@@ -4645,6 +4655,16 @@ mod tests {
         turn("the last changes", || {
             saved() == (TuneValue::Percent(12), Some((1, 10)))
         });
+        // A profile change or a reset that waited for them counts, too.
+        assert!(!ui.saving());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        ui.call_after_settings("/none", move |_| {
+            let _ = wait.recv();
+            Msg::Done(Ok(String::new()))
+        });
+        assert!(ui.saving());
+        go.send(()).unwrap();
+        turn("the call", || !ui.saving());
     }
 
     /// A page is rebuilt with every change of the service's state, so what
