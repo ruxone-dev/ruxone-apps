@@ -559,7 +559,10 @@ impl Ui {
                 Msg::Done(result) => self.show_result(result),
                 Msg::Lit(path, light, result) => {
                     let ok = result.is_ok();
-                    self.model.borrow_mut().guide_lights.done(&path, light, ok);
+                    self.model
+                        .borrow_mut()
+                        .guide_lights
+                        .done(&path, light, ok, Instant::now());
                     self.show_result(result);
                     // One chosen meanwhile.
                     if !self.guide_holding.borrow().contains_key(&path) {
@@ -592,7 +595,9 @@ impl Ui {
                     self.toast_result(&e.to_string(), false);
                 }
                 Msg::Tuned(path, changes, result) => {
-                    self.tune.borrow_mut().done(&path, &changes, result.is_ok());
+                    self.tune
+                        .borrow_mut()
+                        .done(&path, &changes, result.is_ok(), Instant::now());
                     if let Err(e) = result {
                         self.toast_result(&e.to_string(), false);
                         // The rows show the service's values again.
@@ -605,6 +610,14 @@ impl Ui {
                 Msg::Firmware(receiver, result) => self.firmware_done(&receiver, result),
             }
             changed = true;
+        }
+        {
+            let (m, now) = (&mut *self.model.borrow_mut(), Instant::now());
+            let light = m.guide_lights.expire(m.status.as_ref(), now);
+            if self.tune.borrow_mut().expire(now) || light {
+                m.shown = None;
+                changed = true;
+            }
         }
         if changed {
             self.refresh();
@@ -1982,7 +1995,9 @@ impl Ui {
             }
         });
         if !started {
-            self.tune.borrow_mut().done(path, &changes, false);
+            self.tune
+                .borrow_mut()
+                .done(path, &changes, false, Instant::now());
             self.model.borrow_mut().shown = None;
         }
     }
@@ -2075,7 +2090,7 @@ impl Ui {
         });
         if !started {
             let m = &mut *self.model.borrow_mut();
-            m.guide_lights.done(path, light, false);
+            m.guide_lights.done(path, light, false, Instant::now());
             m.shown = None;
         }
     }

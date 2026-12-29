@@ -5,15 +5,17 @@
 //! else what the driver sets at connect.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use crate::client::GuideLightSetting;
+use crate::edits::SETTING_ARRIVES;
 use crate::model::{Controller, Status};
 
 #[derive(Clone, Copy, Debug)]
 struct Light {
     setting: GuideLightSetting,
-    /// Its call ended, so a report of another light is newer than it.
-    settled: bool,
+    /// When its call ended: a report of another light is newer than it.
+    settled: Option<Instant>,
 }
 
 /// Lights set in this app, by controller path.
@@ -29,7 +31,7 @@ impl GuideLights {
     pub fn want(&mut self, path: &str, setting: GuideLightSetting) {
         let light = Light {
             setting,
-            settled: false,
+            settled: None,
         };
         self.set.insert(path.to_owned(), light);
     }
@@ -41,7 +43,7 @@ impl GuideLights {
         if self.running.contains(path) {
             return None;
         }
-        let light = self.set.get(path).filter(|l| !l.settled)?;
+        let light = self.set.get(path).filter(|l| l.settled.is_none())?;
         self.running.insert(path.to_owned());
         Some(light.setting)
     }
@@ -53,18 +55,18 @@ impl GuideLights {
 
     /// Controllers with a light that is not sent, or on its way.
     pub fn paths(&self) -> Vec<String> {
-        let waiting = self.set.iter().filter(|(_, l)| !l.settled);
+        let waiting = self.set.iter().filter(|(_, l)| l.settled.is_none());
         waiting.map(|(path, _)| path.clone()).collect()
     }
 
     /// The call for this light ended. One chosen meanwhile stays.
-    pub fn done(&mut self, path: &str, setting: GuideLightSetting, ok: bool) {
+    pub fn done(&mut self, path: &str, setting: GuideLightSetting, ok: bool, now: Instant) {
         self.running.remove(path);
         let Some(light) = self.set.get_mut(path).filter(|l| l.setting == setting) else {
             return;
         };
         if ok {
-            light.settled = true;
+            light.settled = Some(now);
         } else {
             self.set.remove(path);
         }
@@ -104,8 +106,24 @@ impl GuideLights {
             let before = old.controller_by_path(path).and_then(|c| c.tuning.guide);
             let same = now.tuning.guide == before
                 || now.tuning.guide == Some(light.setting.mode_and_brightness());
-            same || !light.settled
+            same || light.settled.is_none()
         });
+    }
+
+    /// A light set here [`SETTING_ARRIVES`] ago, while the service keeps
+    /// another one, was replaced by another app before it was reported.
+    /// Returns whether there was any.
+    pub fn expire(&mut self, status: Option<&Status>, now: Instant) -> bool {
+        let before = self.set.len();
+        self.set.retain(|path, light| {
+            let kept = status
+                .and_then(|s| s.controller_by_path(path))
+                .and_then(|c| c.tuning.guide);
+            let ours = kept.is_none_or(|k| k == light.setting.mode_and_brightness());
+            let arrived = |at| now.saturating_duration_since(at) >= SETTING_ARRIVES;
+            ours || !light.settled.is_some_and(arrived)
+        });
+        self.set.len() != before
     }
 }
 
@@ -162,7 +180,7 @@ mod tests {
         lights.want(P, OFF);
         assert_eq!(shown(&lights, &kept), OFF);
         // Refused: the kept one again.
-        lights.done(P, OFF, false);
+        lights.done(P, OFF, false, Instant::now());
         assert_eq!(shown(&lights, &kept), BRIGHT);
     }
 
@@ -171,12 +189,35 @@ mod tests {
         let mut lights = GuideLights::default();
         let (before, off) = (status(":1", None), status(":1", Some((0, 0))));
         lights.want(P, OFF);
-        lights.done(P, OFF, true);
+        lights.done(P, OFF, true, Instant::now());
         lights.reported(Some(&before), Some(&off));
         assert_eq!(shown(&lights, &off).level, 7, "its own report");
         // A reset elsewhere.
         lights.reported(Some(&off), Some(&before));
         assert_eq!(shown(&lights, &before), GuideLightSetting::AT_CONNECT);
+    }
+
+    #[test]
+    fn a_light_from_another_app_shows_though_ours_was_never_reported() {
+        let now = Instant::now();
+        let later = now + SETTING_ARRIVES;
+        let kept = |light: GuideLightSetting| status(":1", Some(light.mode_and_brightness()));
+        let (bright, off) = (kept(BRIGHT), kept(OFF));
+        let mut lights = GuideLights::default();
+        lights.want(P, OFF);
+        assert!(!lights.expire(Some(&bright), later), "not sent yet");
+        lights.done(P, OFF, true, now);
+        // The other app's light is the one from before.
+        lights.reported(Some(&bright), Some(&bright));
+        assert!(!lights.expire(Some(&bright), now));
+        assert!(!lights.expire(Some(&off), later), "the same light");
+        assert!(
+            !lights.expire(Some(&status(":1", None)), later),
+            "none kept"
+        );
+        assert_eq!(shown(&lights, &bright), OFF);
+        assert!(lights.expire(Some(&bright), later));
+        assert_eq!(shown(&lights, &bright), BRIGHT);
     }
 
     #[test]
@@ -188,12 +229,12 @@ mod tests {
         lights.want(P, BRIGHT);
         assert_eq!(lights.next(P), None, "one call at a time");
         assert!(lights.running(P));
-        lights.done(P, OFF, true);
+        lights.done(P, OFF, true, Instant::now());
         lights.reported(Some(&before), Some(&off));
         assert_eq!(shown(&lights, &off), BRIGHT);
         assert_eq!(lights.paths(), [P]);
         assert_eq!(lights.next(P), Some(BRIGHT));
-        lights.done(P, BRIGHT, true);
+        lights.done(P, BRIGHT, true, Instant::now());
         assert_eq!(lights.next(P), None);
         assert!(lights.paths().is_empty());
     }
@@ -215,7 +256,7 @@ mod tests {
         ] {
             let mut lights = GuideLights::default();
             lights.want(P, OFF);
-            lights.done(P, OFF, true);
+            lights.done(P, OFF, true, Instant::now());
             lights.reported(old, new);
             assert_eq!(shown(&lights, &s), GuideLightSetting::AT_CONNECT);
         }

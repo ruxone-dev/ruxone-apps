@@ -19,6 +19,10 @@ pub type Changes = Vec<(Setting, TuneValue)>;
 /// How long after a change of the profile its values may take to arrive.
 const PROFILE_ARRIVES: Duration = Duration::from_secs(1);
 
+/// The same for a setting. If the service then reports another value, another
+/// app has changed it: reports may skip values in between.
+pub(crate) const SETTING_ARRIVES: Duration = Duration::from_secs(1);
+
 #[derive(Debug, Default)]
 pub struct Edits {
     /// What the person set, by controller path, until the service reports it.
@@ -31,6 +35,8 @@ pub struct Edits {
     profiles: HashMap<String, String>,
     /// Controllers with a `SetTuning` call running.
     running: HashSet<String>,
+    /// When the last call for a controller that worked ended.
+    ended: HashMap<String, Instant>,
     /// Controllers whose profile is being changed, and until when at most;
     /// `None` while the call for it runs.
     leaving: HashMap<String, Option<Instant>>,
@@ -89,6 +95,7 @@ impl Edits {
             .or_default()
             .extend(changes.iter().copied());
         self.running.insert(path.to_owned());
+        self.ended.remove(path);
         Some(changes)
     }
 
@@ -120,9 +127,10 @@ impl Edits {
     }
 
     /// A call ended. Refused: its changes go, the service's values show.
-    pub fn done(&mut self, path: &str, changes: &[(Setting, TuneValue)], ok: bool) {
+    pub fn done(&mut self, path: &str, changes: &[(Setting, TuneValue)], ok: bool, now: Instant) {
         self.running.remove(path);
         if ok {
+            self.ended.insert(path.to_owned(), now);
             return;
         }
         if let Some(w) = self.wanted.get_mut(path) {
@@ -132,6 +140,27 @@ impl Edits {
             m.retain(|s, v| !changes.contains(&(*s, *v)));
         }
         self.wanted.retain(|_, w| !w.is_empty());
+    }
+
+    /// Changes sent [`SETTING_ARRIVES`] ago and still not reported were
+    /// replaced by another app: the service's values show again. Returns
+    /// whether there were any. One not sent yet stays.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let mut replaced = false;
+        let (sent, wanted) = (&mut self.sent, &mut self.wanted);
+        self.ended.retain(|path, at| {
+            if now.saturating_duration_since(*at) < SETTING_ARRIVES {
+                return true;
+            }
+            if let Some((sent, wanted)) = sent.remove(path).zip(wanted.get_mut(path)) {
+                let before = wanted.len();
+                wanted.retain(|s, v| sent.get(s) != Some(v));
+                replaced |= wanted.len() != before;
+            }
+            false
+        });
+        self.wanted.retain(|_, w| !w.is_empty());
+        replaced
     }
 
     /// Back to the defaults: changes not sent yet are dropped.
@@ -230,7 +259,7 @@ mod tests {
         e.want(P, LeftOuter, Percent(80));
         e.want(P, LeftInner, Percent(10));
         assert!(e.next(P).is_none(), "one call at a time");
-        e.done(P, &first, true);
+        e.done(P, &first, true, Instant::now());
         assert_eq!(
             e.next(P).unwrap(),
             [(LeftInner, Percent(10)), (LeftOuter, Percent(80))]
@@ -244,7 +273,7 @@ mod tests {
         let mut e = Edits::default();
         e.want(P, LeftInner, Percent(7));
         let call = e.next(P).unwrap();
-        e.done(P, &call, false);
+        e.done(P, &call, false, Instant::now());
         assert_eq!(e.tuning(&c).get(LeftInner), Percent(3));
         assert!(e.next(P).is_none());
     }
@@ -262,7 +291,7 @@ mod tests {
         e.want(P, LeftOuter, Percent(80));
         s.owner = ":1.2".into();
         e.reported(Some(&s));
-        e.done(P, &running, false);
+        e.done(P, &running, false, Instant::now());
         assert!(e.next(P).is_none());
     }
 
@@ -287,7 +316,7 @@ mod tests {
         let mut e = Edits::default();
         e.want(P, LeftInner, Percent(5));
         let call = e.next(P).unwrap();
-        e.done(P, &call, true);
+        e.done(P, &call, true, Instant::now());
         e.want(P, LeftInner, Percent(9));
         let late = e.next(P).unwrap();
         // The report of 5 arrives while 9 is on its way: 9 still shows.
@@ -301,10 +330,40 @@ mod tests {
             e.tuning(&s.receivers[0].controllers[0]).get(LeftInner),
             Percent(9)
         );
-        e.done(P, &late, true);
+        e.done(P, &late, true, Instant::now());
         s.receivers[0].controllers[0] = pad(&[(LeftInner, Percent(9))]);
         e.reported(Some(&s));
         assert!(e.wanted.is_empty() && e.sent.is_empty());
+    }
+
+    #[test]
+    fn a_value_from_another_app_shows_though_ours_was_never_reported() {
+        let now = Instant::now();
+        let later = now + SETTING_ARRIVES;
+        let mut e = Edits::default();
+        let mut s = Status::default();
+        s.receivers.push(Default::default());
+        s.receivers[0]
+            .controllers
+            .push(pad(&[(LeftInner, Percent(5))]));
+        e.want(P, LeftInner, Percent(9));
+        let call = e.next(P).unwrap();
+        assert!(!e.expire(later), "the call still runs");
+        e.done(P, &call, true, now);
+        // The other app's 5 came right after our 9; one report for both.
+        e.reported(Some(&s));
+        assert!(!e.expire(now), "ours may still be reported");
+        e.want(P, LeftOuter, Percent(80));
+        assert!(e.expire(later));
+        let c = &s.receivers[0].controllers[0];
+        assert_eq!(e.tuning(c).get(LeftInner), Percent(5));
+        assert!(!e.expire(later), "once");
+        // What was not sent yet stays, and 9 can be set again.
+        e.want(P, LeftInner, Percent(9));
+        assert_eq!(
+            e.next(P).unwrap(),
+            [(LeftInner, Percent(9)), (LeftOuter, Percent(80))]
+        );
     }
 
     #[test]

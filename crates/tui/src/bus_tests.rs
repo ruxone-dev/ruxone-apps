@@ -224,7 +224,7 @@ impl Session {
                 }
             }
         }
-        self.run.app.tick();
+        self.run.app.tick(Instant::now());
         if let Some(t) = self.run.app.toast.take() {
             self.toasts.push((t.level, t.text));
         }
