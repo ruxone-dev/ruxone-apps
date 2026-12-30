@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Started by the bus when the desktop app asks; ends by itself.
+[Unit]
+Description=Install a driver for the Xbox Wireless Adapter
+
+[Service]
+Type=dbus
+BusName=org.ruxone.Setup1
+ExecStart=/usr/libexec/ruxone-setup
+StateDirectory=ruxone-setup
+StateDirectoryMode=0755
+UMask=0022
+Environment=LC_ALL=C.UTF-8 HOME=/root PATH=/usr/sbin:/usr/bin
+# A package manager must not be killed in its work.
+TimeoutStopSec=30min
+SendSIGKILL=no
+KillMode=process

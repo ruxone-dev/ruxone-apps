@@ -37,12 +37,33 @@ terminal app ruxone-tui and the desktop notifications ruxone-notify.
 
 %package -n ruxone-controllers
 Summary:        Desktop app for the ruxone Xbox wireless receiver drivers
+%if 0%{?suse_version}
 Recommends:     ruxone-manager1
+%else
+# Its install button brings the driver that fits.
+Recommends:     ruxone-setup = %{version}-%{release}
+%endif
 Requires:       hicolor-icon-theme
 
 %description -n ruxone-controllers
 Desktop app to pair, name, test and tune Xbox controllers that are connected
 through Microsoft's Xbox Wireless Adapter with a ruxone driver.
+
+%if !0%{?suse_version}
+%package -n ruxone-setup
+Summary:        Installs a ruxone driver for the desktop app
+Requires:       dbus-common
+Requires:       dnf5
+Requires:       kmod
+Requires:       polkit
+Requires:       systemd
+
+%description -n ruxone-setup
+The part of the desktop app ruxone-controllers that installs, changes and
+removes a driver for the Xbox Wireless Adapter. It runs as root only while the
+app needs it, asks for the administrator password each time, and takes drivers
+only from the project's own package source.
+%endif
 
 %prep
 # Both archives have the same top directory.
@@ -53,12 +74,22 @@ cp ruxone-us/NOTICE.md NOTICE-ruxone-us.md
 %build
 cd ruxone-apps
 CARGO_TARGET_DIR=target make build CARGO='cargo --frozen'
+%if !0%{?suse_version}
+CARGO_TARGET_DIR=target make build-setup CARGO='cargo --frozen'
+%endif
 mkdir -p licenses/ruxone-apps licenses/ruxone-controllers
 scripts/crate-licenses.py ruxonectl ruxone-tui ruxone-notify > licenses/ruxone-apps/LICENSES-rust.txt
 scripts/crate-licenses.py ruxone-gui > licenses/ruxone-controllers/LICENSES-rust.txt
+%if !0%{?suse_version}
+mkdir -p licenses/ruxone-setup
+scripts/crate-licenses.py ruxone-setup > licenses/ruxone-setup/LICENSES-rust.txt
+%endif
 
 %install
 CARGO_TARGET_DIR=target make -C ruxone-apps install DESTDIR="%{buildroot}"
+%if !0%{?suse_version}
+CARGO_TARGET_DIR=target make -C ruxone-apps install-setup DESTDIR="%{buildroot}"
+%endif
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
@@ -74,6 +105,15 @@ RUXONE_REQUIRE_DBUS=1 CARGO_TARGET_DIR=target cargo test --frozen --workspace
 
 %postun
 %systemd_user_postun ruxone-notify.service
+
+%if !0%{?suse_version}
+# The helper switches this unit on for one restart.
+%preun -n ruxone-setup
+%systemd_preun ruxone-setup-resume.service
+if [ $1 -eq 0 ]; then
+  rm -f %{_sharedstatedir}/ruxone-setup/progress %{_sharedstatedir}/ruxone-setup/resume
+fi
+%endif
 
 %files
 %license ruxone-apps/LICENSE ruxone-apps/licenses/ruxone-apps/LICENSES-rust.txt
@@ -93,6 +133,21 @@ RUXONE_REQUIRE_DBUS=1 CARGO_TARGET_DIR=target cargo test --frozen --workspace
 %{_datadir}/dbus-1/services/io.github.ruxone_dev.Controllers.service
 %{_datadir}/icons/hicolor/scalable/apps/io.github.ruxone_dev.Controllers.svg
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.ruxone_dev.Controllers-symbolic.svg
+
+%if !0%{?suse_version}
+# No restart in an update: the helper may be the one that updates it.
+%files -n ruxone-setup
+%license ruxone-apps/LICENSE ruxone-apps/licenses/ruxone-setup/LICENSES-rust.txt
+%doc ruxone-apps/NOTICE.md NOTICE-ruxone-us.md
+%{_libexecdir}/ruxone-setup
+%{_datadir}/ruxone-setup/
+%{_unitdir}/ruxone-setup.service
+%{_unitdir}/ruxone-setup-resume.service
+%{_datadir}/dbus-1/system-services/org.ruxone.Setup1.service
+%{_datadir}/dbus-1/system.d/org.ruxone.Setup1.conf
+%{_datadir}/polkit-1/actions/org.ruxone.setup.policy
+%ghost %dir %{_sharedstatedir}/ruxone-setup
+%endif
 
 %changelog
 * Tue Dec 29 2026 ruxone-apps maintainers <ruxone.dev@gmail.com> - 0.1.1-1

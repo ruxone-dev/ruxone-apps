@@ -198,8 +198,7 @@ fn secure_boot_is_what_the_kernel_makes_of_it() {
     r.file("sys/firmware/efi/runtime", "");
     assert_eq!(r.facts().secure_boot, None, "EFI without an answer");
     let steps = r.facts().advice();
-    assert_eq!(steps.title, "Install ruxone");
-    assert!(commands(&steps).contains("mokutil"), "said for whom it is");
+    assert_eq!(steps.title, "Install ruxone-us", "works either way");
     r.secure_boot(true);
     r.file(shim, [6, 0, 0, 0, 1]);
     assert_eq!(r.facts().secure_boot, Some(false), "switched off in shim");

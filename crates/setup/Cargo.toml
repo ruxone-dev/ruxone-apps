@@ -1,0 +1,20 @@
+[package]
+name = "ruxone-setup"
+description = "Root helper that installs a ruxone driver for the desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ruxone-client = { path = "../client" }
+blocking = "1"
+serde_json.workspace = true
+signal-hook = { version = "0.3", default-features = false }
+zbus.workspace = true
+
+[dev-dependencies]
+ruxone-fake-service = { path = "../fake-service" }
+
+[lints]
+workspace = true

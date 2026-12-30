@@ -10,6 +10,7 @@
 mod deadzone;
 mod drawing;
 mod firmware;
+mod install;
 mod select;
 mod ui;
 
