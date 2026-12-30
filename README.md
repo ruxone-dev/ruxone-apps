@@ -65,6 +65,7 @@ ruxonectl pair -r receiver1    # with several receivers: choose one (status show
 ruxonectl disconnect couch     # turn it off
 ruxonectl tune couch left-inner=15 rumble=70  # deadzone and rumble strength, in percent
 ruxonectl tune couch right-curve=smooth right-curve-strength=40  # a weaker curve
+ruxonectl tune couch swap-sticks=on  # the left stick works as the right one and the other way round
 ruxonectl tune couch --reset   # tuning of the active profile and Guide light back to default
 ruxonectl trigger-rumble couch on  # a game's rumble also plays on the triggers (off by default)
 ruxonectl chatpad couch on     # a Chatpad on this controller may type (off by default; read the note below)

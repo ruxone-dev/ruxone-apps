@@ -14,7 +14,7 @@ use crate::events::Event;
 use crate::known_firmware;
 use crate::model::{Controller, Receiver, Status};
 use crate::preview::{PreviewState, StickPreview};
-use crate::tuning::{CURVE_STRENGTH_SINCE, Setting, Tuning};
+use crate::tuning::{Setting, Tuning};
 
 /// Whether the Guide button wakes the PC; `None` when the driver cannot say.
 pub fn controller_wake(s: &Status) -> Option<&'static str> {
@@ -176,9 +176,7 @@ pub fn suggested_deadzones(n: Suggestion, now: &Tuning) -> [String; 2] {
 pub fn setting_not_offered(s: &Status, setting: Setting) -> Option<&'static str> {
     not_offered(s, features::TUNING).or_else(|| match setting {
         Setting::Rumble => not_offered(s, features::RUMBLE_STRENGTH),
-        _ if setting.is_curve_strength() && s.minor_version() < CURVE_STRENGTH_SINCE => {
-            Some("this driver is too old for it")
-        }
+        _ if s.minor_version() < setting.since() => Some("this driver is too old for it"),
         _ => None,
     })
 }

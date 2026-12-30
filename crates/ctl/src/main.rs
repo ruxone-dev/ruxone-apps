@@ -119,7 +119,7 @@ enum Cmd {
         /// left-outer right-outer (50-100), left-curve right-curve
         /// (linear, smooth, aggressive), left-curve-strength
         /// right-curve-strength (0-100, no effect with linear), left-invert-y right-invert-y (on,
-        /// off), left-trigger-start right-trigger-start (0-50),
+        /// off), swap-sticks (on, off), left-trigger-start right-trigger-start (0-50),
         /// left-trigger-end right-trigger-end (50-100), rumble (0-100).
         pairs: Vec<String>,
         /// Every setting back to its default, the Guide light too.

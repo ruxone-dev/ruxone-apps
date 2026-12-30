@@ -2278,7 +2278,12 @@ impl Ui {
         use ruxone_client::tuning::Group;
         let why = wording::no_tuning(s, c);
         let mut out: Vec<adw::PreferencesGroup> = Vec::new();
-        for group in [Group::LeftStick, Group::RightStick, Group::Triggers] {
+        for group in [
+            Group::LeftStick,
+            Group::RightStick,
+            Group::BothSticks,
+            Group::Triggers,
+        ] {
             let g = adw::PreferencesGroup::builder()
                 .title(group.title())
                 .build();
@@ -4444,15 +4449,17 @@ mod tests {
         let above = tab(gtk::DirectionType::TabBackward);
         assert!(above.is_some_and(|w| w != rumble));
         assert!(ui.says("What each button sends in profile Default"));
-        // Of the settings only the strength of the two curves came later.
+        // Of the settings only the strength of the two curves and the swapped
+        // sticks came later.
         assert!(!ui.row("Curve strength").is_sensitive());
+        assert!(!ui.row("Swap sticks").is_sensitive());
         let missing = ui.widgets().into_iter().filter_map(|w| {
             let label = w.downcast::<gtk::Label>().ok()?.label();
             label.contains("This driver").then_some(label)
         });
         assert_eq!(
             missing.collect::<Vec<_>>(),
-            ["This driver is too old for it"; 2]
+            ["This driver is too old for it"; 3]
         );
         assert!(log.called("PreviewInput"), "the preview is asked for");
         assert_eq!(log.refused(), []);

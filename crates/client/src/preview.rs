@@ -139,7 +139,9 @@ pub fn shape_trigger(get: impl Fn(Setting) -> TuneValue, s: Stick, v: u16) -> i3
     .apply(i32::from(v))
 }
 
-/// Sticks (−1 … 1, Y down positive) and triggers (0 … 1) as drawn.
+/// Sticks (−1 … 1, Y down positive) and triggers (0 … 1) as drawn. Each
+/// stick is the one under the thumb, also with the sticks swapped, so that
+/// it fits the settings it is drawn with.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Live {
     pub left: (f64, f64),
@@ -148,6 +150,27 @@ pub struct Live {
 }
 
 impl Live {
+    /// From what games get: with `swapped` sticks the left axes are the
+    /// right stick's.
+    #[cfg(feature = "input")]
+    fn from_games(
+        left: (f64, f64),
+        right: (f64, f64),
+        triggers: (f64, f64),
+        swapped: bool,
+    ) -> Self {
+        let (left, right) = if swapped {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        Self {
+            left,
+            right,
+            triggers,
+        }
+    }
+
     pub fn stick(&self, s: Stick) -> (f64, f64) {
         match s {
             Stick::Left => self.left,
@@ -263,11 +286,12 @@ pub fn live_view(
             LiveView {
                 source: LiveSource::InputDevice,
                 raw: None,
-                out: Some(Live {
-                    left: pose.left,
-                    right: pose.right,
-                    triggers: pose.triggers,
-                }),
+                out: Some(Live::from_games(
+                    pose.left,
+                    pose.right,
+                    pose.triggers,
+                    get(Setting::SwapSticks) == TuneValue::Switch(true),
+                )),
             }
         }
         (Some(t), Some(_)) => LiveView::without(LiveSource::Unavailable(
@@ -528,6 +552,17 @@ fn listen(client: &Client, c: &Controller, shared: &Arc<Mutex<Shared>>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "input")]
+    #[test]
+    fn swapped_sticks_are_drawn_where_they_are_pushed() {
+        let (left, right) = ((0.5, 0.0), (0.0, -1.0));
+        let live = Live::from_games(left, right, (0.2, 0.0), false);
+        assert_eq!((live.left, live.right), (left, right));
+        let live = Live::from_games(left, right, (0.2, 0.0), true);
+        assert_eq!((live.left, live.right), (right, left));
+        assert_eq!(live.triggers, (0.2, 0.0), "triggers stay");
+    }
 
     #[test]
     fn shaping_follows_the_driver() {

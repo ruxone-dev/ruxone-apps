@@ -24,6 +24,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Chatpad, the switch | **Unverified** | **Unverified** | **Unverified** |
 | Stick deadzones, outer edge and curve | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxone-controllers`: deadzone | As ruxone |
 | Strength of the curve | Service only; `ruxone-controllers` showed it | **Unverified** | **Unverified** |
+| Swapped sticks | **Unverified** | **Unverified** | **Unverified** |
 | Trigger range, invert Y | `ruxonectl` or `ruxone-tui` | **Unverified** | **Unverified** |
 | Rumble strength | `ruxonectl` | Service only | **Unverified**, only that the setting is kept |
 | Measuring the deadzones | `ruxone-controllers`, `ruxone-tui` | **Unverified** | **Unverified** |
