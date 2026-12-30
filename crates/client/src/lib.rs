@@ -23,6 +23,7 @@ pub mod pairing;
 pub mod pose;
 pub mod preview;
 pub mod resolve;
+pub mod setup;
 pub mod tuning;
 pub mod wording;
 

@@ -13,6 +13,7 @@ mod ui;
 
 use std::io::{IsTerminal as _, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
 use ruxone_client::follow::{Update, follow};
+use ruxone_client::setup::Facts;
 use ruxone_client::{Bus, Client, ClientError, exit, wording};
 
 use crate::app::{Action, App};
@@ -116,6 +118,8 @@ fn run(
     never_block(&input)?;
     let resized = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGWINCH, Arc::clone(&resized))?;
+    app.set_facts(Facts::read(Path::new("/")));
+    let mut facts_at = Instant::now();
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut dirty = true;
     // The last round had input: ask the reader again even if the terminal
@@ -159,6 +163,10 @@ fn run(
             dirty = true;
         }
         app.tick(Instant::now());
+        if app.needs_facts() && facts_at.elapsed() >= FACTS_AGAIN {
+            dirty |= app.set_facts(Facts::read(Path::new("/")));
+            facts_at = Instant::now();
+        }
         if let Some(t) = app.input.as_mut() {
             dirty |= t.poll();
         }
@@ -197,6 +205,8 @@ fn receive(msg: Msg, client: &Client, tx: &Sender<Msg>, app: &mut App) {
 
 /// How often the loop looks for news from the other threads.
 const TICK: Duration = Duration::from_millis(50);
+/// How often the installed drivers are looked up while a page shows them.
+const FACTS_AGAIN: Duration = Duration::from_secs(3);
 /// How long quitting waits for changed settings that are not sent yet.
 const LAST_CHANGES: Duration = Duration::from_secs(1);
 

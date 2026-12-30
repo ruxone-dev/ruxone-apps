@@ -12,6 +12,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use ruxone_client::setup::{self, Advice, Facts};
 use ruxone_client::wording::{self, now_us};
 use ruxone_client::{
     Controller, ControllerState, GuideLightSetting, Link, LiveSource, LiveView, ReceiverState,
@@ -202,8 +203,9 @@ pub fn draw(f: &mut Frame<'_>, app: &App, theme: Theme, now: Instant) {
     .areas(area);
     app.help_overflow.set(help_overflow(area, app, theme));
     draw_header(f, app, theme, header, narrow);
-    match blocking(app) {
-        Some(lines) if app.view != View::Advanced => draw_blocking(f, theme, body, lines),
+    match (app.setup(), blocking(app)) {
+        (Some(facts), _) => draw_setup(f, app, theme, body, facts),
+        (None, Some(lines)) if app.view != View::Advanced => draw_blocking(f, theme, body, lines),
         _ => match app.view {
             View::Overview => draw_overview(f, app, theme, body, narrow),
             View::Tune => draw_tune(f, app, theme, body, narrow),
@@ -277,7 +279,11 @@ fn draw_header(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, narrow: b
         }
         (Link::Up, None) => right.push(Span::raw("No receiver reported")),
         _ => right.push(Span::styled(
-            "● driver not running",
+            if app.setup().is_some_and(Facts::nothing_installed) {
+                "● no driver installed"
+            } else {
+                "● driver not running"
+            },
             theme.level(Level::Warn),
         )),
     }
@@ -309,10 +315,157 @@ fn draw_header(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, narrow: b
     );
 }
 
+/// As [`wrapped`], and a word that is too long goes on in the next line.
+fn wrapped_whole(text: &str, room: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in wrapped(text, room) {
+        let mut chars: Vec<char> = line.chars().collect();
+        while chars.len() > room {
+            let rest = chars.split_off(room);
+            lines.push(chars.into_iter().collect());
+            chars = rest;
+        }
+        lines.push(chars.into_iter().collect());
+    }
+    lines
+}
+
+/// One command in lines of about `width` columns that a shell still reads
+/// as one: broken at spaces outside quotes, with a backslash.
+fn wrapped_command(command: &str, width: usize) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quote = None;
+    for c in command.chars() {
+        match quote {
+            None if c == ' ' => {
+                words.push(String::new());
+                continue;
+            }
+            None if c == '\'' || c == '"' => quote = Some(c),
+            Some(q) if q == c => quote = None,
+            _ => {}
+        }
+        if let Some(word) = words.last_mut() {
+            word.push(c);
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for word in words {
+        match lines.last_mut() {
+            // Room for the space, the word and " \\".
+            Some(line) if line.width() + word.width() + 3 <= width => {
+                line.push(' ');
+                line.push_str(&word);
+            }
+            Some(line) => {
+                line.push_str(" \\");
+                lines.push(word);
+            }
+            None => lines.push(word),
+        }
+        // A word that is too long goes on in the next line, except in single
+        // quotes, where a shell keeps the backslash.
+        while let Some(line) = lines.last_mut()
+            && line.width() + 2 > width.max(8)
+            && line.is_ascii()
+            && !line.contains('\'')
+            && !line.contains(' ')
+        {
+            let rest = line.split_off(width.max(8) - 2);
+            if rest.is_empty() {
+                break;
+            }
+            line.push('\\');
+            lines.push(rest);
+        }
+    }
+    lines
+}
+
+/// The setup page: the text of the desktop app. Without a frame, so that the
+/// commands can be copied with the mouse.
+fn setup_lines(facts: &Facts, advice: &Advice, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    const IN: &str = "   ";
+    let room = width.saturating_sub(IN.len()).max(10);
+    let heading = |text: String| Line::styled(text, theme.accent().add_modifier(Modifier::BOLD));
+    let mut lines = Vec::new();
+    let paragraph = |lines: &mut Vec<Line<'static>>, text: &str| {
+        if !text.is_empty() {
+            let text = wrapped_whole(text, room).into_iter();
+            lines.extend(text.map(|l| Line::raw(format!("{IN}{l}"))));
+        }
+    };
+    let links = |lines: &mut Vec<Line<'static>>, links: &[setup::Link]| {
+        for l in links {
+            for part in wrapped_whole(&format!("{}: {}", l.label, l.url), room) {
+                lines.push(Line::styled(format!("{IN}{part}"), theme.dim()));
+            }
+        }
+    };
+    lines.push(heading(format!(" {}", advice.title)));
+    paragraph(&mut lines, &advice.text);
+    links(&mut lines, &advice.links);
+    for (at, step) in advice.steps.iter().enumerate() {
+        lines.push(Line::raw(""));
+        lines.push(heading(format!(" {}. {}", at + 1, step.title)));
+        paragraph(&mut lines, &step.text);
+        links(&mut lines, &step.links);
+        for command in step.command.iter().flat_map(|c| c.lines()) {
+            // A word is only cut where no indent gets into it.
+            let long = command.split(' ').any(|w| w.width() + 2 > room);
+            let (indent, room) = if long { ("", width) } else { (IN, room) };
+            for part in wrapped_command(command, room) {
+                lines.push(Line::styled(format!("{indent}{part}"), theme.key()));
+            }
+        }
+    }
+    let mut rows = |title: &str, rows: Vec<(String, String)>| {
+        lines.push(Line::raw(""));
+        lines.push(heading(format!(" {title}")));
+        for (name, value) in rows {
+            paragraph(&mut lines, &format!("{name}: {value}"));
+        }
+    };
+    let computer = facts.computer().into_iter();
+    rows(
+        "This computer",
+        computer.map(|(name, value)| (name.into(), value)).collect(),
+    );
+    let drivers = facts.drivers().into_iter();
+    rows(
+        "Installed drivers",
+        drivers
+            .map(|(name, _, state)| (name.into(), state.into()))
+            .collect(),
+    );
+    let others = setup::OTHERS.into_iter().map(|(how, driver, link)| {
+        let link = link.map_or_else(String::new, |l| format!(" ({})", l.url));
+        (how.into(), format!("{driver}{link}"))
+    });
+    rows("Other ways to connect a controller", others.collect());
+    lines
+}
+
+fn draw_setup(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, facts: &Facts) {
+    let lines = setup_lines(
+        facts,
+        &app.setup_advice(facts),
+        theme,
+        usize::from(area.width).min(100),
+    );
+    let over = lines.len().saturating_sub(usize::from(area.height));
+    app.setup_overflow.set(over);
+    let skip = u16::try_from(app.setup_scroll.min(over)).unwrap_or(u16::MAX);
+    f.render_widget(Paragraph::new(lines).scroll((skip, 0)), area);
+}
+
 /// Title and text of a state that blocks the normal views.
 fn blocking(app: &App) -> Option<(String, String)> {
-    if let Some(problem) = app.link.problem() {
-        return Some(problem);
+    if let Some((title, mut text)) = app.link.problem() {
+        if app.link == Link::NoService {
+            text.push_str("\n\nPress d for the driver setup: what is installed, and what fits.");
+        }
+        return Some((title, text));
     }
     let Some(r) = app.receiver() else {
         return Some((
@@ -1525,16 +1678,26 @@ fn key_line(app: &App, theme: Theme, narrow: bool, width: u16) -> Line<'static> 
             .as_ref()
             .is_some_and(|s| s.receivers.iter().any(|r| r.pairing));
         let mut v = Vec::new();
-        if pairing {
+        let setup = app.setup().is_some();
+        if pairing && !setup {
             v.push(("esc", "stop pairing"));
         }
-        if app.receiver_position().is_some() {
+        if app.receiver_position().is_some() && !setup {
             v.push(("tab", "next receiver"));
         }
         match app.view {
+            _ if setup => {
+                if app.setup_overflow.get() > 0 {
+                    v.push(("↑↓", "scroll"));
+                }
+                if app.setup_opened {
+                    v.push(("esc", "close"));
+                }
+            }
             View::Advanced => {
                 v.extend([("PgUp/PgDn", "scroll"), ("f", "follow"), ("e", "export")]);
             }
+            _ if app.link == Link::NoService => v.push(("d", "driver setup")),
             _ if blocking(app).is_some() => {}
             View::Test => v.extend([("↑↓", "select"), ("r", "rumble")]),
             View::Tune => v.extend([
@@ -1605,7 +1768,7 @@ fn position(c: &Controller) -> usize {
 }
 
 /// Every key, as `?` lists them.
-const KEYS: [(&str, &str); 20] = [
+const KEYS: [(&str, &str); 21] = [
     ("1 2 3 4", "Overview, Tune, Test, Advanced"),
     ("↑ ↓  j k", "select a controller; a row in Tune"),
     ("← →  h l", "change the row in Tune (H L: by 1 %)"),
@@ -1624,6 +1787,7 @@ const KEYS: [(&str, &str); 20] = [
     ("n", "rename the controller"),
     ("x", "turn the controller off (asks once)"),
     ("e", "export diagnostics (Advanced)"),
+    ("d", "driver setup"),
     ("PgUp PgDn f", "scroll / follow the event log"),
     ("q  ctrl-c", "quit"),
 ];
@@ -1875,8 +2039,8 @@ pub(crate) mod tests {
         app.status.as_mut().unwrap().interface_version = "1.13".into();
         app.status.as_mut().unwrap().idle_power_off = Some(15);
         app.dialog = Some(Dialog::Help { scroll: 0 });
-        // 23 rows are just enough; then the whole list is there at once.
-        for (width, height) in [(100, 40), (80, 24), (56, 23)] {
+        // 24 rows are just enough; then the whole list is there at once.
+        for (width, height) in [(100, 40), (80, 24), (56, 24)] {
             let out = render(&app, width, height);
             for (key, what) in KEYS {
                 assert!(out.contains(&format!("{key:<13}{what}")), "{key}: {out}");
@@ -1904,7 +2068,7 @@ pub(crate) mod tests {
         assert!(app.dialog.is_none());
         // Too narrow for a line: the text goes on below.
         app.dialog = Some(Dialog::Help { scroll: 0 });
-        let out = render(&app, 40, 40);
+        let out = render(&app, 40, 42);
         assert!(out.contains("next profile"), "{out}");
         assert!(out.contains(" remap)"), "{out}");
         assert!(out.contains("ctrl-c"), "{out}");
@@ -2291,6 +2455,47 @@ pub(crate) mod tests {
 
         app.set_link(Link::UnknownMajor(2));
         assert!(render(&app, 90, 20).contains("interface version 2"));
+    }
+
+    #[test]
+    fn setup_page_keeps_commands_whole() {
+        let command = "echo 'blacklist mt76x2u' | sudo tee -a /etc/modprobe.d/ruxone-us.conf";
+        assert_eq!(wrapped_command(command, 80), [command]);
+        for width in [10, 30, 40] {
+            let lines = wrapped_command(command, width);
+            assert!(lines.len() > 1 && lines.join("\n").contains("'blacklist mt76x2u'"));
+            // As a shell reads it.
+            assert_eq!(lines.join("\n").replace("\\\n", ""), command);
+        }
+        let clone = "git clone https://aur.archlinux.org/xone-dongle-firmware.git";
+        for width in [8, 20, 40, 52, 60] {
+            let lines = wrapped_command(clone, width);
+            assert!(
+                lines.iter().all(|l| l.width() <= width),
+                "{width}: {lines:?}"
+            );
+            assert_eq!(lines.join("\n").replace("\\\n", ""), clone);
+        }
+        let mut app = App::new();
+        app.set_facts(Facts::default());
+        app.on_events(&[], None, "t", Instant::now());
+        for (width, height) in [(100, 30), (60, 24), (40, 12), (12, 4), (1, 1)] {
+            app.setup_scroll = 0;
+            let first = render(&app, width, height);
+            app.setup_scroll = usize::MAX;
+            let last = render(&app, width, height);
+            if width >= 40 {
+                assert!(first.contains("no driver installed"), "{first}");
+                assert!(first.contains("Install ruxone-us"), "{first}");
+                assert!(last.contains("xone"), "{last}");
+                assert!(
+                    last.replace(['\n', ' '], "")
+                        .contains("dlundqvist/xone#readme)"),
+                    "{last}"
+                );
+                assert!(last.contains("scroll"), "{last}");
+            }
+        }
     }
 
     #[test]
