@@ -15,6 +15,8 @@ fn collect<'a>(app: &'a App, created: &'a str) -> Diagnostics<'a> {
         created,
         driver: match (&app.link, &app.status) {
             (Link::Up | Link::NoController, Some(s)) => Ok(s),
+            // `ruxone-pads` could be read.
+            (_, Some(s)) if s.driver_problem.is_some() => Ok(s),
             (link, _) => Err(link.for_export()),
         },
         events: app

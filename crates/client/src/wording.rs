@@ -155,6 +155,8 @@ pub fn connection(c: &Controller) -> &'static str {
 
 /// In place of the receiver's state while nobody needs one
 /// ([`Status::does_without_receiver`]).
+pub const PADS_STALE: &str = "It does not answer; this is its last state";
+
 pub const RECEIVER_NOT_NEEDED: &str = "Not needed for the cable";
 
 /// Why this controller's sticks and triggers cannot be tuned now; `None`

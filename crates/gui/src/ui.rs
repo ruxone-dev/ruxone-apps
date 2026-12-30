@@ -2855,6 +2855,9 @@ impl Ui {
                     "Service",
                     &format!("{} {}", p.backend, p.backend_version),
                 ));
+                if p.stale {
+                    g.set_description(Some(wording::PADS_STALE));
+                }
                 g.add(&value_row(
                     "Interface",
                     &format!("org.ruxone.Pads1 {}", p.interface_version),
@@ -3088,6 +3091,8 @@ impl Ui {
             created: &local_time("%Y-%m-%dT%H:%M:%S%:z"),
             driver: match (&m.link, &m.status) {
                 (Link::Up | Link::NoController, Some(s)) => Ok(s),
+                // `ruxone-pads` could be read.
+                (_, Some(s)) if s.driver_problem.is_some() => Ok(s),
                 (link, _) => Err(link.for_export()),
             },
             events: m

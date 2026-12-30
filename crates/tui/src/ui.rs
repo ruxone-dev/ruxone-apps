@@ -1644,6 +1644,9 @@ fn driver_lines(s: &Status) -> Vec<Line<'static>> {
                 p.backend, p.backend_version, p.interface_version
             ),
         ));
+        if p.stale {
+            lines.push(row("Problem", wording::PADS_STALE));
+        }
     }
     if let Some(e) = &s.driver_problem {
         lines.push(row("Problem", e.to_string()));

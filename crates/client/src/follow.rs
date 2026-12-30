@@ -64,7 +64,10 @@ impl Link {
                 "Update ruxone-apps",
                 format!("The driver speaks interface version {n}; this app only knows version 1."),
             ),
-            Self::Lost(e) => ("No connection", format!("The bus connection failed: {e}")),
+            Self::Lost(e) => (
+                "No connection",
+                format!("The driver service cannot be read: {e}"),
+            ),
         };
         Some((title.into(), text))
     }

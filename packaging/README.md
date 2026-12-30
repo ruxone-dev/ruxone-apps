@@ -60,7 +60,7 @@ CI checks the messages. Before pushing: `scripts/release.py commits origin/main.
 
 ## The driver service
 
-The apps need a service that offers `org.ruxone.Manager1` on D-Bus. Packages of such a service provide the shared name `ruxone-manager1`: `ruxone-us`, and `ruxoned` for the kernel drivers. `ruxone-pads`, for controllers on a cable, offers `org.ruxone.Pads1` instead. All three provide `ruxone-service`. The apps ask for that name, so that each service alone is enough: as a dependency on Arch and as a recommendation on Fedora, openSUSE, Debian and Ubuntu, where `ruxone-manager1` is accepted too because older packages of the services have only that. On Arch, update the services before or together with the apps. On Arch, install the package of the service first or together with the apps.
+The apps need a service that offers `org.ruxone.Manager1` on D-Bus. Packages of such a service provide the shared name `ruxone-manager1`: `ruxone-us`, and `ruxoned` for the kernel drivers. `ruxone-pads`, for controllers on a cable, offers `org.ruxone.Pads1` instead. All three provide `ruxone-service`. The apps ask for that name, so that each service alone is enough: as a dependency on Arch and as a recommendation on Fedora, openSUSE, Debian and Ubuntu, where `ruxone-manager1` is accepted too because older packages of the services have only that. On Arch, install or update the package of the service first or together with the apps.
 
 The D-Bus policy and the polkit actions belong to the package of the service. The apps install neither.
 

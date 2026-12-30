@@ -198,6 +198,12 @@ fn status_json(s: &Status) -> serde_json::Value {
     let mut v = serde_json::to_value(s).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         o.insert("driver_running".into(), s.driver_runs().into());
+        // A fixed word: the error's text is for people.
+        let problem = s.driver_problem.as_ref().map(|e| match e {
+            ClientError::UnknownMajor(_) => "unknown-interface",
+            _ => "no-answer",
+        });
+        o.insert("driver_problem".into(), problem.into());
     }
     v
 }

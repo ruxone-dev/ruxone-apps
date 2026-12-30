@@ -63,6 +63,9 @@ pub struct Pads {
     pub interface_version: String,
     /// What it offers at best; each controller has a list of its own.
     pub features: Option<Vec<String>>,
+    /// It does not answer now: this and its controllers are the last read.
+    #[serde(skip)]
+    pub stale: bool,
     #[serde(skip)]
     pub owner: String,
 }
@@ -571,6 +574,7 @@ pub(crate) fn assemble_pads(
         backend_version: prop(manager, "BackendVersion"),
         interface_version: format!("{}.{minor}", ruxone_ipc::VERSION_MAJOR),
         features: features_of(minor, manager),
+        stale: false,
         owner: owner.to_owned(),
     };
     // One the manager does not list yet, or no longer, counts too.
@@ -599,12 +603,13 @@ pub(crate) fn assemble_pads(
 }
 
 /// One view of both services. A controller that just got a cable can still
-/// be on its receiver for a moment: it is the same one, and the cable counts.
+/// be on its receiver for a moment: it is the same one, and the cable counts,
+/// unless that is only what `ruxone-pads` said last.
 pub(crate) fn merge(
     driver: Option<Status>,
     pads: Option<(Pads, Vec<Controller>)>,
 ) -> Option<Status> {
-    let Some((pads, controllers)) = pads else {
+    let Some((pads, mut controllers)) = pads else {
         return driver;
     };
     let mut status = driver.unwrap_or_else(|| Status {
@@ -612,6 +617,13 @@ pub(crate) fn merge(
         features: Some(Vec::new()),
         ..Status::default()
     });
+    let here = |other: &Controller| {
+        let mut all = status.receivers.iter().flat_map(|r| &r.controllers);
+        all.any(|c| same(c, other))
+    };
+    if pads.stale && status.driver_problem.is_none() {
+        controllers.retain(|other| !here(other));
+    }
     for r in &mut status.receivers {
         r.controllers
             .retain(|c| !controllers.iter().any(|other| same(c, other)));

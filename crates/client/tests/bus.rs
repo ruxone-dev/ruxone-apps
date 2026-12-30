@@ -1033,10 +1033,21 @@ fn pads_in_a_process() {
     std::thread::sleep(Duration::from_secs(60));
 }
 
+#[test]
+#[ignore = "started by a_driver_that_pauses_keeps_its_controllers"]
+fn driver_in_a_process() {
+    let Ok(address) = std::env::var("RUXONE_TEST_BUS") else {
+        return;
+    };
+    let initial = scenario("two-pads").unwrap();
+    let _driver = FakeService::start(Some(&address), initial, Behaviour::default()).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
 /// It still has its name, so its controllers did not leave.
 #[test]
 fn a_service_that_pauses_keeps_its_controllers() {
-    let Some((bus, _driver, client)) = setup("two-pads", Behaviour::default()) else {
+    let Some((bus, driver, client)) = setup("two-pads", Behaviour::default()) else {
         return;
     };
     let mut process = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1076,9 +1087,58 @@ fn a_service_that_pauses_keeps_its_controllers() {
     assert!(start.elapsed() < Duration::from_secs(2));
     let of_pads = |e: &Event| matches!(e, Event::PadsStopped | Event::PadsStarted { .. });
     assert!(!seen.iter().chain(&more).any(of_pads), "{seen:?} {more:?}");
+    assert!(watch.current().unwrap().pads.as_ref().unwrap().stale);
+    // One of its controllers lost the cable and is on the receiver now: what
+    // the driver says is newer.
+    let on_cable = cable().controllers[0].clone();
+    let mut moved = connected(9, 3, on_cable.product_id);
+    moved.id = on_cable.id;
+    driver.update(|s| s.controllers.push(moved));
+    events_until(&mut watch, |_, s| {
+        s.is_some_and(|s| s.without_receiver.len() == 1 && count(Some(s)) == 4)
+    });
     signal("-CONT");
     process.kill().unwrap();
     process.wait().unwrap();
-    let seen = events_until(&mut watch, |_, s| count(s) == 2);
+    let seen = events_until(&mut watch, |_, s| count(s) == 3);
     assert_eq!(seen, [Event::PadsStopped]);
+}
+
+/// The driver alone, for longer than a read may take.
+#[test]
+fn a_driver_that_pauses_keeps_its_controllers() {
+    let Some(bus) = TestBus::start() else { return };
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "driver_in_a_process"])
+        .env("RUXONE_TEST_BUS", &bus.address)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    eventually(&client, "both", |s| count(Some(s)) == 2);
+    let mut watch = client.watch().unwrap();
+    let pid = process.id().to_string();
+    let signal = |what: &str| {
+        let kill = std::process::Command::new("kill")
+            .args([what, &pid])
+            .status();
+        assert!(kill.unwrap().success());
+    };
+    signal("-STOP");
+    // Any change on the bus makes it read.
+    let service = pads(&bus);
+    let slow = |s: Option<&ruxone_client::Status>| s.is_some_and(|s| s.driver_problem.is_some());
+    let seen = events_until(&mut watch, |_, s| slow(s));
+    assert!(!seen.contains(&Event::ServiceStopped), "{seen:?}");
+    drop(service);
+    let seen = events_until(&mut watch, |_, s| slow(s) && count(s) == 2);
+    assert!(!seen.contains(&Event::ServiceStopped), "{seen:?}");
+    assert!(watch.current().unwrap().pads.is_none());
+    // It answers again, and is asked without a signal.
+    signal("-CONT");
+    events_until(&mut watch, |_, s| !slow(s));
+    assert_eq!(count(watch.current()), 2);
+    process.kill().unwrap();
+    process.wait().unwrap();
+    events_until(&mut watch, |_, s| s.is_none());
 }

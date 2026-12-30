@@ -43,6 +43,9 @@ pub fn text(d: &Diagnostics<'_>) -> String {
             without_receiver(&mut t, s);
         }
         Ok(s) => {
+            if s.driver_problem.is_some() {
+                let _ = writeln!(t, "driver: does not answer; its last state:");
+            }
             let products: Vec<String> = s
                 .supported_products
                 .iter()
@@ -119,6 +122,9 @@ fn without_receiver(t: &mut String, s: &Status) {
         p.interface_version,
         kernel().as_deref().unwrap_or("-"),
     );
+    if p.stale {
+        let _ = writeln!(t, "  does not answer; its last state:");
+    }
     for c in &s.without_receiver {
         controller(t, c);
         let _ = writeln!(

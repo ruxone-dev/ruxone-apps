@@ -19,7 +19,7 @@
 - **Is the driver running?** `Status::driver_runs`. A `Status` can be there without it. `Link::Up` means that there is something to show, `Link::NoController` that only `ruxone-pads` runs and has no controller.
 - **On cable and receiver at once,** a controller is listed once, on the cable. It is recognised by its `Id`, but only if `serial` is in the cable controller's features: else the `Id` stands for a model.
 - **Two controllers can have one `Id`** when they are of one model and have no serial number. Tell them apart by path. `ruxonectl` cannot name one of them.
-- **A service that does not answer** (the driver within 5 s, `ruxone-pads` within 2 s) cannot hide the other. While an app follows them, it is shown as it was last read and asked again every 5 s; `Status::driver_problem` says why for the driver. Only a driver service without `ruxone-pads` beside it gives an error.
+- **A service that does not answer** (the driver within 5 s, `ruxone-pads` within 2 s) cannot hide the other. While an app follows them, it is shown as it was last read and asked again every 5 s; `Status::driver_problem` and `Pads::stale` say so. A read is an error only if neither service has a state to show.
 
 ## Installed files
 

@@ -174,17 +174,20 @@ impl Client {
             Ok(s) => return Ok(merge(Some(s), pads).unwrap_or_default()),
             Err(e) => e,
         };
-        if pads.is_none() {
-            return Err(problem);
-        }
         // `NotFound`: it is leaving and has no objects any more.
         let gone = matches!(problem, ClientError::NoService | ClientError::NotFound(_));
         let before = last.filter(|s| !gone && !s.owner.is_empty());
         let before = match before {
-            Some(s) if self.owner_of(BUS_NAME)?.as_ref() == Some(&s.owner) => Some(s.clone()),
+            Some(s) if self.owner_of(BUS_NAME)?.as_ref() == Some(&s.owner) => Some(Status {
+                pads: None,
+                without_receiver: Vec::new(),
+                ..s.clone()
+            }),
             _ => None,
         };
-        let mut status = merge(before, pads).unwrap_or_default();
+        let Some(mut status) = merge(before, pads) else {
+            return Err(problem);
+        };
         status.driver_problem = (!gone).then_some(problem);
         Ok(status)
     }
@@ -203,7 +206,11 @@ impl Client {
             if failed.as_ref() == Some(&owner) {
                 let last = last?;
                 let pads = last.pads.as_ref().filter(|p| p.owner == owner)?;
-                return Some((pads.clone(), last.without_receiver.clone()));
+                let pads = Pads {
+                    stale: true,
+                    ..pads.clone()
+                };
+                return Some((pads, last.without_receiver.clone()));
             }
             match self.ask(&owner, PADS_PATH, PADS_ANSWER, unanswered) {
                 Ok((manager, objects)) => {
