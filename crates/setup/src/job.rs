@@ -319,6 +319,7 @@ impl Job<'_> {
 
         tell(Phase::Downloading);
         let mut change = Vec::new();
+        self.repair(driver, Phase::Repairing)?;
         let removes: Vec<&str> = order.removes.iter().map(String::as_str).collect();
         if !removes.is_empty() {
             change.push("--action=remove");
@@ -341,7 +342,7 @@ impl Job<'_> {
         }
 
         tell(Phase::Installing);
-        self.change(&change, packages(driver))?;
+        self.change(&change, &plan, packages(driver))?;
         let _ = self.machine.run(DNF, &["-y", "clean", "packages"]);
         if let Some(module) = module(driver) {
             self.built(driver, module)?;
@@ -415,7 +416,14 @@ impl Job<'_> {
     /// The same change again, now for real: from the same metadata and
     /// packages, without the network, and with the signatures checked, which
     /// a stored plan would not do.
-    fn change(&self, change: &[&str], wanted: &[&str]) -> Result<(), Failure> {
+    fn change(&self, change: &[&str], plan: &[Planned], wanted: &[&str]) -> Result<(), Failure> {
+        // After a power cut the package database can name packages whose files
+        // never reached the disk, so what comes is noted before.
+        let store = Store::new(self.machine.root());
+        let before = store.unsafe_packages();
+        let mut comes = before.clone();
+        comes.extend(plan.iter().filter(|p| p.comes()).map(|p| p.nevra.clone()));
+        store.note_packages(&comes).map_err(internal)?;
         let inhibit = [
             "/usr/bin/systemd-inhibit",
             "--what=shutdown:sleep",
@@ -429,10 +437,74 @@ impl Job<'_> {
         let mut query = vec!["-q"];
         query.extend(wanted);
         if ok && (wanted.is_empty() || self.machine.run(RPM, &query).ok) {
-            Ok(())
+            self.sync();
+            store.note_packages(&before).map_err(internal)
         } else {
             Err(Reason::Transaction)
         }
+    }
+
+    fn sync(&self) {
+        let _ = self.machine.run("/usr/bin/sync", &[]);
+    }
+
+    /// Install the packages of a change that was cut off once more, as their
+    /// files may be damaged though they count as installed.
+    fn repair(&self, driver: Driver, phase: Phase) -> Result<(), Failure> {
+        let store = Store::new(self.machine.root());
+        let noted = store.unsafe_packages();
+        if noted.is_empty() {
+            return Ok(());
+        }
+        let all = self.machine.run(RPM, &["-qa", "--qf", "%{NEVRA}\\n"]);
+        if !all.ok {
+            return Err(Reason::PackageManager);
+        }
+        let mut damaged: Vec<&str> = all.text.lines().map(str::trim).collect();
+        damaged.retain(|p| noted.iter().any(|n| n == p));
+        // The same versions, and where the source has only newer ones, those.
+        for action in ["--action=reinstall", "--action=upgrade"] {
+            if damaged.is_empty() {
+                break;
+            }
+            (self.tell)(driver, phase);
+            let from = format!("--from-repo={REPOSITORY}");
+            let (ours, others): (Vec<&str>, Vec<&str>) = damaged
+                .iter()
+                .partition(|p| name_of(p).is_some_and(|n| OURS.contains(&n)));
+            let by_name = action == "--action=upgrade";
+            let what = |p: &&str| if by_name { name_of(p).unwrap_or(p) } else { *p }.to_owned();
+            let ours: Vec<String> = ours.iter().map(what).collect();
+            let others: Vec<String> = others.iter().map(what).collect();
+            let mut change = vec!["--skip-unavailable"];
+            if !others.is_empty() {
+                change.push(action);
+                change.extend(others.iter().map(String::as_str));
+            }
+            if !ours.is_empty() {
+                change.extend([action, &from]);
+                change.extend(ours.iter().map(String::as_str));
+            }
+            let plan = self.plan(&change)?;
+            check_plan(&plan, &[])?;
+            if !plan.is_empty() {
+                self.change(&change, &plan, &[])?;
+            }
+            damaged.retain(|p| {
+                !plan
+                    .iter()
+                    .any(|q| q.comes() && Some(&*q.name) == name_of(p))
+            });
+            // A newer kernel does not come this way (Job::update_first).
+            if !by_name {
+                damaged.retain(|p| !p.starts_with("kernel-"));
+            }
+        }
+        if !damaged.is_empty() {
+            eprintln!("ruxone-setup: not repaired: {}", damaged.join(" "));
+            return Err(Reason::PackageManager);
+        }
+        store.note_packages(&[]).map_err(internal)
     }
 
     /// Have all updates installed by the next start, whoever restarts the
@@ -531,6 +603,7 @@ impl Job<'_> {
         let install = ["install", &source, "-k", &kernel, "--force"];
         let _ = self.machine.run(DKMS, &install);
         if self.has_module(module, &kernel) {
+            self.sync();
             Ok(())
         } else {
             Err(Reason::Build)
@@ -577,7 +650,7 @@ impl Job<'_> {
         }
         (self.tell)(driver, Phase::Starting);
         self.start(driver, blacklist);
-        Ok(self.result(driver))
+        self.result(driver)
     }
 
     fn loaded(&self, module: &str) -> bool {
@@ -621,25 +694,31 @@ impl Job<'_> {
     }
 
     /// What is left for the person to do.
-    fn result(&self, driver: Driver) -> Phase {
+    fn result(&self, driver: Driver) -> Result<Phase, Failure> {
         let facts = self.facts();
         let others = ["ruxone", "ruxone_c", "xone_dongle"];
         let own = module(driver);
-        if others.iter().any(|o| Some(*o) != own && self.loaded(o))
-            || own.is_some_and(|m| !self.loaded(m))
-        {
-            return Phase::Restart;
+        if others.iter().any(|o| Some(*o) != own && self.loaded(o)) {
+            return Ok(Phase::Restart);
+        }
+        if let Some(module) = own.filter(|m| !self.loaded(m)) {
+            // Built for the kernel that runs, so another start changes nothing.
+            return if self.has_module(module, facts.kernel()) {
+                Err(Reason::Load)
+            } else {
+                Ok(Phase::Restart)
+            };
         }
         if facts.receivers.is_empty() {
-            return Phase::PlugIn;
+            return Ok(Phase::PlugIn);
         }
         for _ in 0..20 {
             if self.receiver_ready(driver) {
-                return Phase::Ready;
+                return Ok(Phase::Ready);
             }
             self.machine.wait(Duration::from_secs(1));
         }
-        Phase::Replug
+        Ok(Phase::Replug)
     }
 
     /// What `remove` takes: the driver and its service. ruxone-firmware
@@ -674,13 +753,16 @@ impl Job<'_> {
         if self.is_from_source() {
             return Err(Reason::FromSource);
         }
+        // It can go without that, too; then the note stays for the next time.
+        let _ = self.repair(driver, Phase::Removing);
         let list = self.driver_packages(driver);
         let names: Vec<&str> = list.iter().map(String::as_str).collect();
         if !names.is_empty() {
             let mut change = vec!["--action=remove"];
             change.extend(&names);
-            check_plan(&self.plan(&change)?, &names)?;
-            self.change(&change, &[])?;
+            let plan = self.plan(&change)?;
+            check_plan(&plan, &names)?;
+            self.change(&change, &plan, &[])?;
         }
         let _ = fs::remove_file(self.path(MODPROBE_FILE));
         let Some(module) = module(driver).filter(|m| self.loaded(m)) else {
@@ -708,7 +790,9 @@ fn firmware_file(product: &str) -> String {
 }
 
 fn installs(change: &[&str]) -> bool {
-    change.contains(&"--action=install")
+    change
+        .iter()
+        .any(|a| a.starts_with("--action=") && *a != "--action=remove")
 }
 
 fn repository_address() -> String {
@@ -735,9 +819,17 @@ fn end(driver: Driver, result: Result<Phase, Failure>) -> Progress {
 /// One package in a resolved change.
 #[derive(Debug, Eq, PartialEq)]
 struct Planned {
+    /// Name, version and architecture, as RPM's `%{NEVRA}`.
+    nevra: String,
     name: String,
     action: String,
     repository: String,
+}
+
+impl Planned {
+    fn comes(&self) -> bool {
+        matches!(self.action.as_str(), "Install" | "Upgrade" | "Reinstall")
+    }
 }
 
 /// `name-version-release.arch`: the name.
@@ -758,6 +850,7 @@ fn parse_plan(text: &str) -> Result<Vec<Planned>, Failure> {
             .map(|rpm| {
                 let word = |key: &str| Some(rpm.get(key)?.as_str()?.to_owned());
                 Some(Planned {
+                    nevra: word("nevra")?,
                     name: name_of(&word("nevra")?)?.to_owned(),
                     action: word("action")?,
                     repository: word("repo_id").unwrap_or_default(),
@@ -773,11 +866,7 @@ fn parse_plan(text: &str) -> Result<Vec<Planned>, Failure> {
 
 /// Only what was agreed to goes, and our packages come from our source.
 fn check_plan(plan: &[Planned], removes: &[&str]) -> Result<(), Failure> {
-    let comes = |name: &str| {
-        plan.iter().any(|p| {
-            p.name == name && matches!(p.action.as_str(), "Install" | "Upgrade" | "Reinstall")
-        })
-    };
+    let comes = |name: &str| plan.iter().any(|p| p.name == name && p.comes());
     for p in plan {
         let good = match p.action.as_str() {
             // It stands for a yes to Microsoft's terms.

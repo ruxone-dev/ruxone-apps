@@ -22,6 +22,12 @@ struct Fake {
     unbuilt: Mutex<bool>,
     no_network: bool,
     change_fails: bool,
+    /// Installed packages without their files, as after a power cut.
+    damaged: Mutex<Vec<String>>,
+    /// Versions that the source has no more.
+    outdated: Vec<&'static str>,
+    /// Built, but something it needs is missing.
+    no_load: bool,
     free: u64,
 }
 
@@ -38,6 +44,9 @@ impl Fake {
             unbuilt: Mutex::new(false),
             no_network: false,
             change_fails: false,
+            damaged: Mutex::default(),
+            outdated: Vec::new(),
+            no_load: false,
             free: 9_000_000,
         };
         f.file(
@@ -90,6 +99,14 @@ impl Fake {
         }
     }
 
+    /// A new version has no version in what is asked for.
+    fn offered(&self, package: &str) -> bool {
+        !self
+            .outdated
+            .iter()
+            .any(|o| package.starts_with(&format!("{o}-0")))
+    }
+
     fn ran(&self, part: &str) -> bool {
         self.ran.lock().unwrap().iter().any(|r| r.contains(part))
     }
@@ -135,7 +152,7 @@ impl Fake {
         for a in &args[from + 1..] {
             match *a {
                 "--action=remove" => install = false,
-                "--action=install" => {
+                "--action=install" | "--action=reinstall" | "--action=upgrade" => {
                     install = true;
                     for check in ["gpgcheck=1", "enabled=1", "gpgkey=file:///usr/share/"] {
                         let set = format!("--setopt={REPOSITORY}.{check}");
@@ -169,6 +186,11 @@ impl Machine for Fake {
             .push(format!("{program} {}", args.join(" ")));
         let (mut ok, mut text) = (true, String::new());
         match program {
+            RPM if args[0] == "-qa" && args[2].contains("NEVRA") => {
+                let nevra = |p: &String| format!("{p}-0.2.0-1.fc45.noarch");
+                let all: Vec<_> = self.packages.lock().unwrap().iter().map(nevra).collect();
+                text = all.join("\n");
+            }
             RPM if args[0] == "-qa" => text = self.packages.lock().unwrap().join("\n"),
             RPM if args[0] == "-qf" => {
                 let owner = match args[1] {
@@ -198,10 +220,18 @@ impl Machine for Fake {
                         "{{\"nevra\":\"{name}-0.2.0-1.fc45.noarch\",\"action\":\"{action}\",\"repo_id\":\"@stored_transaction({source})\"}}"
                     )
                 };
+                let again = args.contains(&"--action=reinstall");
+                let action = if again { "Reinstall" } else { "Install" };
                 let mut rows: Vec<String> = goes
                     .iter()
                     .map(|p| row(p, "Remove", "@System"))
-                    .chain(comes.iter().map(|p| row(p, "Install", REPOSITORY)))
+                    .chain(comes.iter().filter(|p| self.offered(p)).map(|p| {
+                        row(
+                            p.trim_end_matches("-0.2.0-1.fc45.noarch"),
+                            action,
+                            REPOSITORY,
+                        )
+                    }))
                     .collect();
                 rows.extend(self.extra.iter().map(|(n, a, s)| row(n, a, s)));
                 let folder = args
@@ -242,11 +272,18 @@ impl Machine for Fake {
                             _ => Ok(()),
                         };
                     }
-                    comes.iter().for_each(|p| self.add(p));
+                    for p in comes.iter().filter(|p| self.offered(p)) {
+                        let name = p.trim_end_matches("-0.2.0-1.fc45.noarch");
+                        self.damaged.lock().unwrap().retain(|d| d != name);
+                        self.add(name);
+                    }
                 }
             }
             "/usr/sbin/grubby" => text = format!("/boot/vmlinuz-{KERNEL}\n"),
-            "/usr/sbin/modinfo" => ok = !self.no_build && !*self.unbuilt.lock().unwrap(),
+            "/usr/sbin/modinfo" => {
+                let whole = self.damaged.lock().unwrap().is_empty();
+                ok = args[1] == KERNEL && whole && !self.no_build && !*self.unbuilt.lock().unwrap();
+            }
             DKMS if args[0] == "install" => *self.unbuilt.lock().unwrap() = false,
             MODPROBE if args[0] == "-r" => {
                 assert!(args[1] == "mt76x2u", "its file may be gone");
@@ -255,6 +292,7 @@ impl Machine for Fake {
             RMMOD => {
                 let _ = fs::remove_dir_all(self.root.join("sys/module").join(args[0]));
             }
+            MODPROBE if self.no_load => ok = false,
             MODPROBE => self.file(&format!("sys/module/{}/x", args[0]), ""),
             _ => {}
         }
@@ -390,6 +428,79 @@ fn a_build_that_was_cut_off_is_made_up_for() {
     );
     assert!(f.ran("dkms add ruxone/0.2.0"));
     assert_eq!(f.installs(), ["ruxone-dkms", "ruxoned"]);
+}
+
+/// The power went while packages were being installed.
+fn cut_off(name: &str) -> Fake {
+    let f = Fake::new(name);
+    for p in ["make", "kernel-devel", "ruxone-dkms", "ruxoned"] {
+        f.add(p);
+        f.damaged.lock().unwrap().push(p.into());
+    }
+    let nevra = |p: &str| format!("{p}-0.2.0-1.fc45.noarch");
+    let noted = ["make", "gcc", "kernel-devel", "ruxone-dkms", "ruxoned"].map(nevra);
+    Store::new(&f.root).note_packages(&noted).unwrap();
+    f
+}
+
+#[test]
+fn packages_damaged_by_a_power_cut_are_installed_again() {
+    let f = cut_off("power");
+    let told = Mutex::new(Vec::new());
+    let tell = |_, p| told.lock().unwrap().push(p);
+    let end = f.job(&tell).install(&f.order(Driver::Ruxone), false);
+    assert_eq!(
+        (end.driver, end.phase),
+        (Some(Driver::Ruxone), Phase::PlugIn)
+    );
+    assert!(told.lock().unwrap().contains(&Phase::Repairing));
+    assert!(f.damaged.lock().unwrap().is_empty());
+    assert!(!f.ran("gcc-0"), "it was never installed");
+    let store = Store::new(&f.root);
+    assert!(store.unsafe_packages().is_empty() && f.ran("/usr/bin/sync"));
+    // Once is enough.
+    f.ran.lock().unwrap().clear();
+    f.install(&f.order(Driver::Ruxone));
+    assert!(!f.ran("--action=reinstall"));
+
+    // A newer version does as well.
+    let mut f = cut_off("power-newer");
+    f.outdated = vec!["make"];
+    assert_eq!(f.install(&f.order(Driver::Ruxone)).phase, Phase::PlugIn);
+    assert!(f.ran("--action=upgrade make") && f.damaged.lock().unwrap().is_empty());
+
+    // Not without the network, and it is not forgotten.
+    let mut f = cut_off("power-net");
+    f.no_network = true;
+    let end = f.install(&f.order(Driver::Ruxone));
+    assert_eq!(end.reason, Some(Reason::PackageManager));
+    assert_eq!(end.driver, Some(Driver::Ruxone), "nor another driver");
+    assert_eq!(Store::new(&f.root).unsafe_packages().len(), 5);
+    // A removal goes on, and leaves the note.
+    let end = f.job(&|_, _| {}).remove(Driver::Ruxone);
+    assert_eq!(end.phase, Phase::Removed);
+    assert_eq!(Store::new(&f.root).unsafe_packages().len(), 5);
+}
+
+#[test]
+fn a_change_is_noted_until_it_has_ended() {
+    let mut f = Fake::new("noted");
+    f.change_fails = true;
+    let end = f.install(&f.order(Driver::Ruxone));
+    assert_eq!(end.reason, Some(Reason::Transaction));
+    let noted = Store::new(&f.root).unsafe_packages();
+    assert!(noted.contains(&"ruxoned-0.2.0-1.fc45.noarch".to_owned()));
+}
+
+#[test]
+fn a_module_that_does_not_load_wants_no_restart() {
+    let mut f = Fake::new("load");
+    f.no_load = true;
+    let end = f.install(&f.order(Driver::Ruxone));
+    assert_eq!(end.reason, Some(Reason::Load));
+    // Built for the kernel of the next start only: a restart helps.
+    f.file("proc/sys/kernel/osrelease", "7.3.10-300.fc45.x86_64");
+    assert_eq!(f.install(&f.order(Driver::Ruxone)).phase, Phase::Restart);
 }
 
 #[test]

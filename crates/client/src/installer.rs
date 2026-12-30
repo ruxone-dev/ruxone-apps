@@ -47,6 +47,7 @@ words! {
         Idle "idle" => "",
         Checking "checking" => "Checking this computer",
         Downloading "downloading" => "Downloading the packages",
+        Repairing "repairing" => "Repairing what the interrupted installation left. That takes a few minutes",
         Installing "installing" => "Installing. A kernel module is built for this computer, which takes a few minutes",
         Fallback "fallback" => "The kernel module could not be built. Installing ruxone-us in its place",
         Firmware "firmware" => "Downloading the receiver's firmware from Microsoft",
@@ -84,8 +85,9 @@ words! {
         Transaction "transaction" => "The packages could not be changed. Try again; the system's journal has the details.",
         Space "space" => "There is not enough free space. The driver needs about 2 GB.",
         Build "build" => "The kernel module could not be built. ruxone-us needs none: install that instead.",
+        Load "load" => "The kernel module was built but does not load, and a restart will not help. On a small system the package kernel-modules may be missing: install it and try again. Or install ruxone-us, which needs no kernel module.",
         Firmware "firmware" => "The driver is installed, but its firmware could not be downloaded. Check the internet connection and try again.",
-        Interrupted "interrupted" => "The work was interrupted. Try again: it goes on from where it was.",
+        Interrupted "interrupted" => "The work was interrupted. Try again: what it left is repaired first.",
         UpdatesWait "updates-wait" => "Other updates of your system are prepared and wait to be installed. Restart the computer, or enter \"sudo dnf offline reboot\" in a terminal, then try again.",
         Busy "busy" => "Another installation is running.",
         Denied "denied" => "The password was not given. Nothing was changed.",
@@ -100,6 +102,7 @@ impl Phase {
             self,
             Self::Checking
                 | Self::Downloading
+                | Self::Repairing
                 | Self::Installing
                 | Self::Fallback
                 | Self::Firmware

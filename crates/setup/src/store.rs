@@ -118,6 +118,22 @@ impl Store {
         })
     }
 
+    /// Packages of a change that has not ended: name, version and architecture.
+    pub fn unsafe_packages(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.path("changing")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    pub fn note_packages(&self, packages: &[String]) -> std::io::Result<()> {
+        if packages.is_empty() {
+            return match fs::remove_file(self.path("changing")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        write(&self.path("changing"), &(packages.join("\n") + "\n"))
+    }
+
     pub fn drop_order(&self) {
         let _ = fs::remove_file(self.path("resume"));
     }

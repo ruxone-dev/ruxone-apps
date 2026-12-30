@@ -111,7 +111,7 @@ RUXONE_REQUIRE_DBUS=1 CARGO_TARGET_DIR=target cargo test --frozen --workspace
 %preun -n ruxone-setup
 %systemd_preun ruxone-setup-resume.service
 if [ $1 -eq 0 ]; then
-  rm -f %{_sharedstatedir}/ruxone-setup/progress %{_sharedstatedir}/ruxone-setup/resume
+  rm -f %{_sharedstatedir}/ruxone-setup/{progress,resume,changing}
 fi
 %endif
 
