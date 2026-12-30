@@ -34,7 +34,12 @@ pub fn text(d: &Diagnostics<'_>) -> String {
     let _ = writeln!(t, "app: {}", d.app);
     match &d.driver {
         Ok(s) if !s.driver_runs() => {
-            let _ = writeln!(t, "driver: not running");
+            // Not the text of a problem: it could carry anything.
+            let state = match s.driver_problem {
+                Some(_) => "cannot be read",
+                None => "not running",
+            };
+            let _ = writeln!(t, "driver: {state}");
             without_receiver(&mut t, s);
         }
         Ok(s) => {

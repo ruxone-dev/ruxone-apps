@@ -202,7 +202,11 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::ERROR);
         }
     };
-    let bus_name = if name == "cable" { "org.ruxone.Pads1" } else { "org.ruxone.Manager1" };
+    let bus_name = if name == "cable" {
+        "org.ruxone.Pads1"
+    } else {
+        "org.ruxone.Manager1"
+    };
     eprintln!("fake {bus_name} ({name}) serving; Ctrl-C stops it");
     let states = [
         ReceiverState::Ready,

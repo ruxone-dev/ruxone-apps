@@ -29,7 +29,10 @@ impl Link {
         match status {
             None => Self::NoService,
             Some(s) if s.driver_runs() || !s.without_receiver.is_empty() => Self::Up,
-            Some(_) => Self::NoController,
+            Some(s) => match &s.driver_problem {
+                Some(e) => Self::after_error(e.clone()),
+                None => Self::NoController,
+            },
         }
     }
 
@@ -129,7 +132,11 @@ mod tests {
         assert_eq!(Link::after_read(Some(&s)), Link::NoController);
         s.without_receiver.push(crate::Controller::default());
         assert_eq!(Link::after_read(Some(&s)), Link::Up);
+        s.driver_problem = Some(ClientError::UnknownMajor(2));
+        assert_eq!(Link::after_read(Some(&s)), Link::Up);
         s.without_receiver.clear();
+        assert_eq!(Link::after_read(Some(&s)), Link::UnknownMajor(2));
+        s.driver_problem = None;
         s.owner = ":1.1".into();
         assert_eq!(Link::after_read(Some(&s)), Link::Up);
         assert_eq!(Link::after_read(None), Link::NoService);

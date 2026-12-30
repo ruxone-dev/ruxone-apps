@@ -294,7 +294,7 @@ impl App {
     pub fn set_facts(&mut self, facts: Facts) -> bool {
         let begun = self.begun.clone();
         self.begun.facts_read();
-        self.begun.follow(&self.link, &facts);
+        self.begun.follow(&self.link, self.status.as_ref(), &facts);
         let facts = Some(facts);
         let changed = self.facts != facts || self.begun != begun;
         self.facts = facts;
@@ -303,7 +303,7 @@ impl App {
 
     fn follow_setup(&mut self) {
         if let Some(facts) = &self.facts {
-            self.begun.follow(&self.link, facts);
+            self.begun.follow(&self.link, self.status.as_ref(), facts);
         }
     }
 

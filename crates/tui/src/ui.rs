@@ -1593,7 +1593,11 @@ fn driver_lines(s: &Status) -> Vec<Line<'static>> {
         };
         lines.push(row(
             &label,
-            format!("{:04x}:{:04x}  {}", r.vendor_id, r.product_id, r.state),
+            if r.is_present() || !s.does_without_receiver() {
+                format!("{:04x}:{:04x}  {}", r.vendor_id, r.product_id, r.state)
+            } else {
+                wording::RECEIVER_NOT_NEEDED.into()
+            },
         ));
         if !r.state_detail.is_empty() {
             lines.push(row("Detail", r.state_detail.clone()));
@@ -1640,6 +1644,9 @@ fn driver_lines(s: &Status) -> Vec<Line<'static>> {
                 p.backend, p.backend_version, p.interface_version
             ),
         ));
+    }
+    if let Some(e) = &s.driver_problem {
+        lines.push(row("Problem", e.to_string()));
     }
     if !s.driver_runs() {
         return lines;

@@ -352,7 +352,7 @@ impl Rules {
                     note(
                         Kind::ReceiverRemoved,
                         "Xbox Wireless Adapter removed".into(),
-                        "Plug it in again to use your controllers.",
+                        "Plug it in again to use controllers without a cable.",
                         Urgency::Normal,
                     )
                 })
@@ -501,7 +501,8 @@ impl Rules {
 }
 
 /// Whether `e` only says that a controller went from the receiver to the
-/// cable, or back: it is gone and there again among the same `events`.
+/// cable, or back: it is gone and there again among the same `events`. When
+/// the services tell of it further apart, both notes come.
 fn only_moved(e: &Event, events: &[Event]) -> bool {
     let id = |c: &Controller| (c.id_stable && !c.id.is_empty()).then(|| c.id.clone());
     let (c, gone) = match e {

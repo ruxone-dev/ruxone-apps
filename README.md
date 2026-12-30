@@ -89,7 +89,7 @@ ruxonectl --json watch         # one JSON event per line, for status bars
 
 With several receivers, `status` shows each one; `pair` needs `--receiver` (`receiver1` or `1`) when more than one is ready, and `stop-pairing` stops every pairing receiver unless one is named. `watch` events about a receiver carry its `receiver` name.
 
-**On a USB cable:** with the package `ruxone-pads` of ruxone-us, `list` and `status` also show Xbox controllers on a cable, with or without a receiver. They can get a name, tuning, profiles and button maps; an Elite or Adaptive Controller or one for the Xbox 360 only a name for now. A controller keeps its settings between receiver and cable if it gives the same serial number for both. One without a serial number shares them with every other of its model on a cable, and `status` says so. Pairing, battery, Guide light and turning off are not offered there. In `--json`, `without_receiver` lists these controllers, `pads` is their service (`null` when it does not run), and `backend` is empty when only that one runs. Each controller has its `connection` (`receiver`, `cable`), `driver` and own `features`. In `watch`, `pads-started` and `pads-stopped` are about that service; after `pads-stopped` its controllers are not listed any more, but games still get them, without the settings. **Hardware-unverified.**
+**On a USB cable:** with the package `ruxone-pads` of ruxone-us, `list` and `status` also show Xbox controllers on a cable, with or without a receiver. They can get a name, tuning, profiles and button maps; an Elite or Adaptive Controller or one for the Xbox 360 only a name for now. A controller keeps its settings between receiver and cable if it gives the same serial number for both. One without a serial number shares them with every other of its model on a cable, and `status` says so; with two of those plugged in, `ruxonectl` cannot tell them apart. Pairing, battery, Guide light and turning off are not offered there. In `--json`, `without_receiver` lists these controllers, `pads` is their service (`null` when it does not run), and `driver_running` is `false` when only that one runs. Each controller has its `connection` (`receiver`, `cable`), `driver` and own `features`. In `watch`, `pads-started` and `pads-stopped` are about that service; after `pads-stopped` its controllers are not listed any more, but games still get them, without the settings. **Hardware-unverified.**
 
 Controllers are addressed by their name (or a unique start of it; `disconnect` wants the whole name) or the start of their stable ID, never by receiver slot: slots change between sessions. Reading status is open to everyone; pairing, renaming, disconnecting, tuning, the idle time, the rumble test and identify are allowed for the active local user and need an administrator password otherwise (polkit). Changing `wake` needs an administrator. When run from a terminal, `ruxonectl` lets polkit ask; `--no-ask` fails instead (exit code 6). The prompt needs a polkit agent in the session; without one, use `sudo ruxonectl`.
 
@@ -102,7 +102,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 | 0 | Success |
 | 1 | Error (also: `pair --wait` ended without a paired controller) |
 | 2 | Usage |
-| 5 | No driver service running |
+| 5 | No driver service running (`status`, `list` and `watch`: nor `ruxone-pads`) |
 | 6 | Not authorized |
 | 7 | No such controller (or several match) |
 | 8 | The driver speaks an interface version this app does not know |

@@ -66,9 +66,22 @@ fn destination(owner: &str) -> &str {
 const PAIRING_SHOWS: Duration = Duration::from_secs(2);
 const PAIRING_POLL: Duration = Duration::from_millis(20);
 
-/// How long `ruxone-pads` may take for a read. One that hangs counts as not
-/// running: it must not keep the driver's own state from the apps.
+/// How long each service may take for a read. One that hangs must not keep
+/// the other's controllers from the apps.
+const DRIVER_ANSWER: Duration = Duration::from_secs(5);
 const PADS_ANSWER: Duration = Duration::from_secs(2);
+/// Pause before a service that failed a read is asked again.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// Services (unique names) whose last read failed: when to ask them again
+/// without a signal, and whether they hang, so that nobody waits for them
+/// before that.
+#[derive(Default)]
+struct Unanswered(HashMap<String, (Instant, bool)>);
+
+fn hangs() -> ClientError {
+    ClientError::Failed("the driver service does not answer".into())
+}
 
 /// The manager's properties and all objects, as a service sent them.
 type Objects = (Props, HashMap<String, HashMap<String, Props>>);
@@ -143,48 +156,68 @@ impl Client {
 
     /// One whole read: of the driver service, and of `ruxone-pads` if it
     /// runs. With only the latter there is no error either:
-    /// [`Status::driver_runs`] tells.
+    /// [`Status::driver_runs`] and [`Status::driver_problem`] tell.
     pub fn status(&self) -> Result<Status, ClientError> {
-        let driver = match self.driver_status() {
-            Ok(s) => Ok(s),
-            // `NotFound`: it is leaving and has no objects any more.
-            Err(e @ (ClientError::NoService | ClientError::NotFound(_))) => Err(e),
-            Err(e) => return Err(e),
-        };
-        let pads = self.pads_status();
-        match driver {
-            Ok(s) => Ok(merge(Some(s), pads).unwrap_or_default()),
-            Err(e) => merge(None, pads).ok_or(e),
-        }
+        self.status_after(None, &mut Unanswered::default())
     }
 
-    /// What `ruxone-pads` says; `None` while it does not run or fails. It is
-    /// an extra, so that is never an error.
-    fn pads_status(&self) -> Option<(Pads, Vec<Controller>)> {
-        let mut last = None;
+    /// [`Client::status`] after the read `last`. A service that has its name
+    /// but does not answer is shown as it was then: it did not leave.
+    fn status_after(
+        &self,
+        last: Option<&Status>,
+        unanswered: &mut Unanswered,
+    ) -> Result<Status, ClientError> {
+        let driver = self.driver_status(unanswered);
+        let pads = self.pads_status(last, unanswered);
+        let problem = match driver {
+            Ok(s) => return Ok(merge(Some(s), pads).unwrap_or_default()),
+            Err(e) => e,
+        };
+        if pads.is_none() {
+            return Err(problem);
+        }
+        // `NotFound`: it is leaving and has no objects any more.
+        let gone = matches!(problem, ClientError::NoService | ClientError::NotFound(_));
+        let before = last.filter(|s| !gone && !s.owner.is_empty());
+        let before = match before {
+            Some(s) if self.owner_of(BUS_NAME)?.as_ref() == Some(&s.owner) => Some(s.clone()),
+            _ => None,
+        };
+        let mut status = merge(before, pads).unwrap_or_default();
+        status.driver_problem = (!gone).then_some(problem);
+        Ok(status)
+    }
+
+    /// What `ruxone-pads` says; `None` while it does not run. That it fails
+    /// is never an error, as it is an extra.
+    fn pads_status(
+        &self,
+        last: Option<&Status>,
+        unanswered: &mut Unanswered,
+    ) -> Option<(Pads, Vec<Controller>)> {
+        let mut failed = None;
         // Again only when it was replaced during the read.
         loop {
             let owner = self.owner_of(PADS_BUS_NAME).ok()??;
-            if last.as_ref() == Some(&owner) {
-                return None;
+            if failed.as_ref() == Some(&owner) {
+                let last = last?;
+                let pads = last.pads.as_ref().filter(|p| p.owner == owner)?;
+                return Some((pads.clone(), last.without_receiver.clone()));
             }
-            let read = zbus::block_on(futures_lite::future::or(
-                self.objects(&owner, PADS_PATH),
-                async {
-                    async_io::Timer::after(PADS_ANSWER).await;
-                    Err(ClientError::NoService)
-                },
-            ));
-            if let Ok((manager, objects)) = read {
-                return Some(assemble_pads(&manager, &objects, &owner));
+            match self.ask(&owner, PADS_PATH, PADS_ANSWER, unanswered) {
+                Ok((manager, objects)) => {
+                    return Some(assemble_pads(&manager, &objects, &owner));
+                }
+                Err(ClientError::NotFound(_)) => return None,
+                Err(_) => failed = Some(owner),
             }
-            last = Some(owner);
         }
     }
 
-    fn driver_status(&self) -> Result<Status, ClientError> {
+    fn driver_status(&self, unanswered: &mut Unanswered) -> Result<Status, ClientError> {
         let owner = self.service_owner()?;
-        self.read(&owner).or_else(|e| {
+        self.read(&owner, unanswered).or_else(|e| {
             // A service that leaves during the read fails it in several
             // ways ("no reply", "no such object"). What counts is that it
             // left, or that the next one is there already.
@@ -192,16 +225,47 @@ impl Client {
             if now == owner {
                 Err(e)
             } else {
-                self.read(&now)
+                self.read(&now, unanswered)
             }
         })
     }
 
-    fn read(&self, owner: &str) -> Result<Status, ClientError> {
-        let (manager, objects) = zbus::block_on(self.objects(owner, MANAGER_PATH))?;
+    fn read(&self, owner: &str, unanswered: &mut Unanswered) -> Result<Status, ClientError> {
+        let (manager, objects) = self.ask(owner, MANAGER_PATH, DRIVER_ANSWER, unanswered)?;
         let mut status = assemble(&manager, &objects);
         set_owner(&mut status, owner);
         Ok(status)
+    }
+
+    /// The objects of `owner`, which has `limit` to answer. One that did
+    /// not is not asked again before [`ASK_AGAIN`].
+    fn ask(
+        &self,
+        owner: &str,
+        root: &str,
+        limit: Duration,
+        unanswered: &mut Unanswered,
+    ) -> Result<Objects, ClientError> {
+        if let Some((again, true)) = unanswered.0.get(owner)
+            && Instant::now() < *again
+        {
+            return Err(hangs());
+        }
+        let read = zbus::block_on(futures_lite::future::or(self.objects(owner, root), async {
+            async_io::Timer::after(limit).await;
+            Err(hangs())
+        }));
+        match &read {
+            // `NotFound`: it comes or goes, and a signal tells the rest.
+            Ok(_) | Err(ClientError::NotFound(_)) => {
+                unanswered.0.remove(owner);
+            }
+            Err(e) => {
+                let again = (Instant::now() + ASK_AGAIN, *e == hangs());
+                unanswered.0.insert(owner.to_owned(), again);
+            }
+        }
+        read
     }
 
     async fn objects(&self, owner: &str, root: &str) -> Result<Objects, ClientError> {
@@ -704,6 +768,7 @@ pub struct Watcher {
     own_connection: bool,
     wakes: Rx<Wake>,
     last: Option<Status>,
+    unanswered: Unanswered,
     /// Unique name of the driver service's instance, for trusting `Paired`.
     owner: Arc<Mutex<String>>,
 }
@@ -748,6 +813,7 @@ impl Watcher {
             own_connection,
             wakes: rx,
             last: None,
+            unanswered: Unanswered::default(),
             owner,
         };
         watcher.last = watcher.read()?;
@@ -756,8 +822,11 @@ impl Watcher {
 
     /// A read that turns "no service" into `None`, and remembers the
     /// service's unique bus name.
-    fn read(&self) -> Result<Option<Status>, ClientError> {
-        let status = match self.client.status() {
+    fn read(&mut self) -> Result<Option<Status>, ClientError> {
+        let read = self
+            .client
+            .status_after(self.last.as_ref(), &mut self.unanswered);
+        let status = match read {
             Ok(s) => Some(s),
             // `NotFound`: it is leaving, and still has its name.
             Err(ClientError::NoService | ClientError::NotFound(_)) => None,
@@ -765,6 +834,9 @@ impl Watcher {
         };
         *self.owner.lock().unwrap_or_else(PoisonError::into_inner) =
             status.as_ref().map(|s| s.owner.clone()).unwrap_or_default();
+        // One that was due and is not asked again has left.
+        let now = Instant::now();
+        self.unanswered.0.retain(|_, (again, _)| *again > now);
         Ok(status)
     }
 
@@ -776,16 +848,22 @@ impl Watcher {
     /// Events since the last call, as soon as something changes; an empty
     /// list when `timeout` passes first.
     pub fn next(&mut self, timeout: Option<Duration>) -> Result<Vec<Event>, ClientError> {
-        let first = match timeout {
+        // A service that did not answer may do so later without a signal.
+        let again = self.unanswered.0.values().map(|(again, _)| *again).min();
+        let again = again.map(|at| at.saturating_duration_since(Instant::now()));
+        let first = match [timeout, again].into_iter().flatten().min() {
             Some(t) => match self.wakes.recv_timeout(t) {
-                Ok(w) => w,
+                Ok(w) => Some(w),
+                Err(RecvTimeoutError::Timeout) if again == Some(t) => None,
                 Err(RecvTimeoutError::Timeout) => return Ok(Vec::new()),
                 Err(RecvTimeoutError::Disconnected) => return Err(lost()),
             },
-            None => self.wakes.recv().map_err(|_| lost())?,
+            None => Some(self.wakes.recv().map_err(|_| lost())?),
         };
         let mut seen = Seen::default();
-        seen.note(first);
+        if let Some(first) = first {
+            seen.note(first);
+        }
         self.settle(&mut seen)?;
         let mut now = self.read()?;
         if left(self.last.as_ref(), now.as_ref()) {

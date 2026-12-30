@@ -15,7 +15,7 @@ use ruxone_fake_service::{
 };
 use ruxone_ipc::{Command, ControllerState, ReceiverState};
 
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(9);
 
 fn setup(name: &str, behaviour: Behaviour) -> Option<(TestBus, FakeService, Client)> {
     let bus = TestBus::start()?;
@@ -964,4 +964,121 @@ fn a_hanging_service_for_cables_does_not_hide_the_driver() {
     );
     assert_eq!((s.controllers().count(), s.pads), (2, None));
     drop(silent);
+}
+
+/// Takes the name `name` on the bus and answers nothing.
+fn silent(bus: &TestBus, name: &str) -> zbus::blocking::Connection {
+    zbus::blocking::connection::Builder::address(bus.address.as_str())
+        .unwrap()
+        .name(name.to_owned())
+        .unwrap()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_hanging_driver_does_not_hide_controllers_on_a_cable() {
+    let Some(bus) = TestBus::start() else { return };
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let service = pads(&bus);
+    eventually(&client, "two on a cable", |s| count(Some(s)) == 2);
+    let mut watch = client.watch().unwrap();
+    let hanging = silent(&bus, "org.ruxone.Manager1");
+    let seen = events_until(&mut watch, |_, s| {
+        s.is_some_and(|s| s.driver_problem.is_some())
+    });
+    assert_eq!(seen, []);
+    let s = watch.current().unwrap();
+    assert!(!s.driver_runs() && count(Some(s)) == 2);
+    assert_eq!(Link::after_read(Some(s)), Link::Up);
+    // It is known to hang, so a change on the cable does not wait for it.
+    let start = Instant::now();
+    service.update(|s| s.controllers.truncate(1));
+    events_until(&mut watch, |_, s| count(s) == 1);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    drop(hanging);
+    events_until(&mut watch, |_, s| {
+        s.is_some_and(|s| s.driver_problem.is_none())
+    });
+    assert_eq!(count(watch.current()), 1);
+}
+
+#[test]
+fn a_driver_of_a_newer_interface_does_not_hide_controllers_on_a_cable() {
+    let Some(bus) = TestBus::start() else { return };
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let service = pads(&bus);
+    let _newer = silent(&bus, "org.ruxone.Manager2");
+    eventually(&client, "two on a cable", |s| count(Some(s)) == 2);
+    let s = client.status().unwrap();
+    assert_eq!(s.driver_problem, Some(ClientError::UnknownMajor(2)));
+    service.update(|s| s.controllers.clear());
+    eventually(&client, "nobody", |s| count(Some(s)) == 0);
+    let s = client.status().unwrap();
+    assert_eq!(Link::after_read(Some(&s)), Link::UnknownMajor(2));
+}
+
+/// Not a test of its own: `ruxone-pads` in a process that can be paused.
+#[test]
+#[ignore = "started by a_service_that_pauses_keeps_its_controllers"]
+fn pads_in_a_process() {
+    let Ok(address) = std::env::var("RUXONE_TEST_BUS") else {
+        return;
+    };
+    let _pads = FakeService::start_pads(Some(&address), cable(), Behaviour::default()).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// It still has its name, so its controllers did not leave.
+#[test]
+fn a_service_that_pauses_keeps_its_controllers() {
+    let Some((bus, _driver, client)) = setup("two-pads", Behaviour::default()) else {
+        return;
+    };
+    let mut process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "pads_in_a_process"])
+        .env("RUXONE_TEST_BUS", &bus.address)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let signal = |what: &str| {
+        let pid = process.id().to_string();
+        let kill = std::process::Command::new("kill")
+            .args([what, &pid])
+            .status();
+        assert!(kill.unwrap().success());
+    };
+    eventually(&client, "all four", |s| count(Some(s)) == 4);
+    let mut watch = client.watch().unwrap();
+    let first = watch
+        .current()
+        .unwrap()
+        .controllers()
+        .next()
+        .unwrap()
+        .clone();
+    signal("-STOP");
+    let name = |name: &str| client.rename(&first, name).unwrap();
+    let has = |s: Option<&ruxone_client::Status>, name: &str| {
+        s.is_some_and(|s| s.controllers().any(|c| c.name == name))
+    };
+    name("Couch");
+    let seen = events_until(&mut watch, |_, s| has(s, "Couch"));
+    assert_eq!(count(watch.current()), 4);
+    // The next change does not wait for it.
+    let start = Instant::now();
+    name("Desk");
+    let more = events_until(&mut watch, |_, s| has(s, "Desk"));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let of_pads = |e: &Event| matches!(e, Event::PadsStopped | Event::PadsStarted { .. });
+    assert!(!seen.iter().chain(&more).any(of_pads), "{seen:?} {more:?}");
+    signal("-CONT");
+    process.kill().unwrap();
+    process.wait().unwrap();
+    let seen = events_until(&mut watch, |_, s| count(s) == 2);
+    assert_eq!(seen, [Event::PadsStopped]);
 }

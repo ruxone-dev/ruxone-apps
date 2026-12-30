@@ -188,8 +188,18 @@ fn driver(client: &Client) -> Result<Status, ClientError> {
     if s.driver_runs() {
         Ok(s)
     } else {
-        Err(ClientError::NoService)
+        Err(s.driver_problem.unwrap_or(ClientError::NoService))
     }
+}
+
+/// `s` for `--json`: `backend` is empty without a driver service, which is
+/// easy to miss.
+fn status_json(s: &Status) -> serde_json::Value {
+    let mut v = serde_json::to_value(s).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("driver_running".into(), s.driver_runs().into());
+    }
+    v
 }
 
 fn profile(
@@ -343,7 +353,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
         Cmd::Status => {
             let s = client.status()?;
             if cli.json {
-                json(out, &s);
+                json(out, &status_json(&s));
             } else {
                 print_status(out, &s);
             }
@@ -707,6 +717,9 @@ fn json(out: &mut impl Write, value: &impl serde::Serialize) {
 
 fn print_status(out: &mut impl Write, s: &Status) {
     let now = now_us();
+    if let Some(e) = &s.driver_problem {
+        let _ = writeln!(out, "Problem      {e}");
+    }
     if s.driver_runs() {
         let _ = writeln!(
             out,
@@ -716,7 +729,7 @@ fn print_status(out: &mut impl Write, s: &Status) {
         print_receivers(out, s, now);
     } else if s.does_without_receiver() {
         let _ = writeln!(out, "Receiver     {}", wording::RECEIVER_NOT_NEEDED);
-    } else {
+    } else if s.driver_problem.is_none() {
         let _ = writeln!(out, "Driver       not running");
         let _ = writeln!(out, "             {}", wording::NO_SERVICE_HINT);
     }
@@ -994,7 +1007,7 @@ fn watch(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
         let out = &mut std::io::stdout().lock();
         match watcher.current() {
             Some(s) if cli.json => {
-                let mut v = serde_json::to_value(s).unwrap_or_default();
+                let mut v = status_json(s);
                 if let Some(o) = v.as_object_mut() {
                     o.insert("event".into(), "status".into());
                     o.insert("time".into(), now_us().into());

@@ -41,6 +41,11 @@ pub struct Status {
     pub pads: Option<Pads>,
     /// Its controllers, which have no receiver: on a cable, later others.
     pub without_receiver: Vec<Controller>,
+    /// Why the driver service could not be read although it is there, while
+    /// `ruxone-pads` could. What is shown of the driver is then the last
+    /// read, or nothing.
+    #[serde(skip)]
+    pub driver_problem: Option<crate::ClientError>,
     /// Unique bus name of the service that answered (internal). Method
     /// calls go to it, so a restarted service, whose object numbers start
     /// again, is never asked to act on the wrong controller.
@@ -185,6 +190,7 @@ impl Status {
                 receivers: Vec::new(),
                 without_receiver: Vec::new(),
                 pads: None,
+                driver_problem: None,
                 ..self.clone()
             },
         };

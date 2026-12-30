@@ -1014,7 +1014,7 @@ impl Ui {
         {
             let m = &mut *self.model.borrow_mut();
             m.selection.follow(m.status.as_ref());
-            m.begun.follow(&m.link, &m.facts);
+            m.begun.follow(&m.link, m.status.as_ref(), &m.facts);
             let now = (
                 m.status.clone(),
                 m.link.clone(),
@@ -2789,7 +2789,17 @@ impl Ui {
                     "Adapter",
                     &format!("{:04x}:{:04x}", r.vendor_id, r.product_id),
                 ));
-                g.add(&value_row("State", wording::receiver_title(r)));
+                let needed = r.is_present() || !s.does_without_receiver();
+                let state = if needed {
+                    wording::receiver_title(r)
+                } else {
+                    wording::RECEIVER_NOT_NEEDED
+                };
+                g.add(&value_row("State", state));
+                if !needed {
+                    body.append(&g);
+                    continue;
+                }
                 if let Some(help) =
                     receiver_help(s, r, m.firmware.as_ref()).or_else(|| wording::receiver_note(r))
                 {
@@ -2861,6 +2871,13 @@ impl Ui {
                     "Interface",
                     &format!("org.ruxone.Manager1 {}", s.interface_version),
                 ));
+                body.append(&g);
+            }
+            if let Some(e) = &s.driver_problem {
+                let g = adw::PreferencesGroup::builder()
+                    .title("Driver problem")
+                    .description(glib::markup_escape_text(&e.to_string()))
+                    .build();
                 body.append(&g);
             }
         }
@@ -4156,8 +4173,19 @@ mod tests {
             *ui.model.borrow().selection.page(),
             Page::Controller(second)
         );
+        // Its receiver is unplugged: nothing asks for it.
+        driver.update(|s| {
+            s.controllers.clear();
+            s.receiver.state = ReceiverState::Absent;
+        });
+        turn("the receiver to go", || count() == 2);
+        ui.open_page(Page::Advanced);
+        assert!(!ui.says("No receiver") && !ui.says("Plug in"));
         drop(driver);
-        turn("the driver to go", || count() == 2);
+        turn("the driver to go", || {
+            let m = ui.model.borrow();
+            m.status.as_ref().is_some_and(|s| !s.driver_runs())
+        });
         assert!(!ui.says("not running"));
         ui.open_page(Page::Advanced);
         assert!(ui.says("Without a receiver") && ui.says("xpad"));
