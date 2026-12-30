@@ -15,7 +15,7 @@ Programs to see and set up Xbox controllers that are connected through Microsoft
 
 ## Install
 
-1. **Install a driver first.** The apps show no controllers without one. If you have the desktop app already, its [setup page](#ruxone-controllers) names the driver for your computer and the commands. [Which driver to use](https://github.com/ruxone-dev/ruxone/blob/main/docs/comparison.md) helps you choose, also whether you need another driver at all. With [ruxone](https://github.com/ruxone-dev/ruxone) or [ruxone-c](https://github.com/ruxone-dev/ruxone-c) the apps also need the service [`ruxoned`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxoned); [ruxone-us](https://github.com/ruxone-dev/ruxone-us) needs nothing else.
+1. **Install a driver first.** The apps show no controllers without one. If you have the desktop app already, its [setup page](#ruxone-controllers) names the driver for your computer and the commands, and on Fedora it can install it for you. [Which driver to use](https://github.com/ruxone-dev/ruxone/blob/main/docs/comparison.md) helps you choose, also whether you need another driver at all. With [ruxone](https://github.com/ruxone-dev/ruxone) or [ruxone-c](https://github.com/ruxone-dev/ruxone-c) the apps also need the service [`ruxoned`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxoned); [ruxone-us](https://github.com/ruxone-dev/ruxone-us) needs nothing else.
 2. **Get the sources side by side.** The build needs a `ruxone-us` checkout beside this one:
 
    ```text
@@ -145,7 +145,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 
 ## ruxone-controllers
 
-- **Driver setup:** shows your system, kernel, Secure Boot, the receiver and which drivers and services are installed. It recommends one driver, says why, and gives the commands to copy. It changes nothing itself. It opens by itself while no ruxone driver is installed; later it is under **Receiver** in the sidebar. For xone and xpadneo it links to their own instructions.
+- **Driver setup:** shows your system, kernel, Secure Boot, the receiver and which drivers and services are installed. It recommends one driver and says why. On Fedora 44 and 45 it can install, change and remove a driver for you, after the administrator password. On other systems it changes nothing itself and gives the commands to copy. It opens by itself while no ruxone driver is installed; later it is under **Receiver** in the sidebar. For xone and xpadneo it links to their own instructions.
 - **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
 - **Pairing:** the window says when a controller has paired, or that none was found.
 - **Another driver has the receiver:** the app shows the command that unloads it, with a button to copy it.
