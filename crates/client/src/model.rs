@@ -9,14 +9,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ruxone_ipc::{ControllerState, ReceiverState, features};
+use ruxone_ipc::{ControllerState, ReceiverState, connection, features};
 use serde::Serialize;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
-/// The whole service as one read saw it.
+/// What one read saw: the driver service, and `ruxone-pads` beside it or
+/// alone ([`Status::pads`]).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Status {
-    /// `ruxone-us` or `ruxone`.
+    /// `ruxone-us`, `ruxone` or `ruxone_c`; empty, as all that belongs to
+    /// the driver service, while only [`Status::pads`] runs.
     pub backend: String,
     pub backend_version: String,
     /// `1.<minor>`.
@@ -35,9 +37,27 @@ pub struct Status {
     /// see [`Status::offers`].
     pub features: Option<Vec<String>>,
     pub receivers: Vec<Receiver>,
+    /// The service for controllers that another driver runs, if it runs.
+    pub pads: Option<Pads>,
+    /// Its controllers, which have no receiver: on a cable, later others.
+    pub without_receiver: Vec<Controller>,
     /// Unique bus name of the service that answered (internal). Method
     /// calls go to it, so a restarted service, whose object numbers start
     /// again, is never asked to act on the wrong controller.
+    #[serde(skip)]
+    pub owner: String,
+}
+
+/// The service `ruxone-pads` (`org.ruxone.Pads1`): the interfaces of the
+/// driver service, for controllers that the kernel's own driver runs.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct Pads {
+    pub backend: String,
+    pub backend_version: String,
+    /// `1.<minor>`.
+    pub interface_version: String,
+    /// What it offers at best; each controller has a list of its own.
+    pub features: Option<Vec<String>>,
     #[serde(skip)]
     pub owner: String,
 }
@@ -67,6 +87,15 @@ pub struct Receiver {
 pub struct Controller {
     #[serde(skip)]
     pub path: String,
+    /// `receiver`, `cable` or `bluetooth` (interface 1.17; `receiver` with
+    /// an older service).
+    pub connection: String,
+    /// The driver that runs it, for example `xpad`; empty before interface
+    /// 1.17.
+    pub driver: String,
+    /// What this controller offers (interface 1.17); `None` when the
+    /// service does not say. See [`Status::for_controller`].
+    pub features: Option<Vec<String>>,
     pub state: String,
     pub vendor_id: u16,
     pub product_id: u16,
@@ -118,9 +147,60 @@ pub struct Controller {
 }
 
 impl Status {
-    /// All controllers on all receivers.
+    /// All controllers: those on receivers, then the others.
     pub fn controllers(&self) -> impl Iterator<Item = &Controller> {
-        self.receivers.iter().flat_map(|r| r.controllers.iter())
+        self.receivers
+            .iter()
+            .flat_map(|r| r.controllers.iter())
+            .chain(&self.without_receiver)
+    }
+
+    /// Whether the driver service answered, and not only `ruxone-pads`.
+    pub fn driver_runs(&self) -> bool {
+        self.pads.is_none() || !self.owner.is_empty()
+    }
+
+    /// Nobody needs a receiver now: a controller is there without one, and
+    /// no receiver is plugged in.
+    pub fn does_without_receiver(&self) -> bool {
+        !self.without_receiver.is_empty() && !self.receivers.iter().any(Receiver::is_present)
+    }
+
+    /// The service that `c` belongs to, with what this one controller
+    /// offers as its features. No controllers are in it. The questions
+    /// about a controller ([`Status::offers`] and the words for what is
+    /// missing) go to this, because two services can run and a service can
+    /// offer less for one controller than for another.
+    pub fn for_controller(&self, c: &Controller) -> Self {
+        let mut s = match &self.pads {
+            Some(p) if p.owner == c.owner => Self {
+                backend: p.backend.clone(),
+                backend_version: p.backend_version.clone(),
+                interface_version: p.interface_version.clone(),
+                features: p.features.clone(),
+                owner: p.owner.clone(),
+                ..Self::default()
+            },
+            _ => Self {
+                receivers: Vec::new(),
+                without_receiver: Vec::new(),
+                pads: None,
+                ..self.clone()
+            },
+        };
+        if let Some(own) = &c.features {
+            let mut list = own.clone();
+            // Those of the service itself are not in a controller's list.
+            list.extend(
+                s.features
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| features::ALL.contains(&f.as_str()))
+                    .filter(|f| !features::of_a_controller(f)),
+            );
+            s.features = Some(list);
+        }
+        s
     }
 
     /// The receiver apps show first: the first one plugged in, else the
@@ -214,6 +294,11 @@ impl Receiver {
 }
 
 impl Controller {
+    /// It is connected without a receiver, and run by another driver.
+    pub fn is_without_receiver(&self) -> bool {
+        !matches!(self.connection.as_str(), "" | connection::RECEIVER)
+    }
+
     pub fn state(&self) -> Option<ControllerState> {
         ControllerState::parse(&self.state)
     }
@@ -349,6 +434,14 @@ impl Controller {
     pub(crate) fn from_props(path: &str, p: &Props) -> Self {
         Self {
             path: path.to_owned(),
+            connection: Some(prop::<String>(p, "Connection"))
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| connection::RECEIVER.into()),
+            driver: prop(p, "Driver"),
+            features: p
+                .get("Features")
+                .and_then(|v| v.try_clone().ok())
+                .and_then(|v| Vec::try_from(v).ok()),
             state: prop(p, "State"),
             vendor_id: prop(p, "VendorId"),
             product_id: prop(p, "ProductId"),
@@ -412,8 +505,7 @@ pub(crate) fn assemble(
         controller_wake: prop(manager, "ControllerWake"),
         idle_power_off: (minor >= IDLE_SINCE).then(|| prop(manager, "IdlePowerOff")),
         features: features_of(minor, manager),
-        receivers: Vec::new(),
-        owner: String::new(),
+        ..Status::default()
     };
     let receiver_iface = ruxone_ipc::RECEIVER_INTERFACE;
     let controller_iface = ruxone_ipc::CONTROLLER_INTERFACE;
@@ -458,6 +550,81 @@ pub(crate) fn assemble(
         status.receivers.push(receiver);
     }
     status
+}
+
+/// What `ruxone-pads` answered, with the unique name `owner`: the service
+/// and its controllers, those on a cable first.
+pub(crate) fn assemble_pads(
+    manager: &Props,
+    objects: &HashMap<String, HashMap<String, Props>>,
+    owner: &str,
+) -> (Pads, Vec<Controller>) {
+    let minor: u32 = prop(manager, "Version");
+    let pads = Pads {
+        backend: prop(manager, "Backend"),
+        backend_version: prop(manager, "BackendVersion"),
+        interface_version: format!("{}.{minor}", ruxone_ipc::VERSION_MAJOR),
+        features: features_of(minor, manager),
+        owner: owner.to_owned(),
+    };
+    // One the manager does not list yet, or no longer, counts too.
+    let mut paths: Vec<&String> = objects
+        .iter()
+        .filter(|(_, ifaces)| {
+            ifaces
+                .get(ruxone_ipc::CONTROLLER_INTERFACE)
+                .is_some_and(|c| path_prop(c, "Receiver") == "/")
+        })
+        .map(|(path, _)| path)
+        .collect();
+    paths.sort_by_key(|p| controller_number(p));
+    let mut controllers: Vec<Controller> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let props = objects.get(path)?.get(ruxone_ipc::CONTROLLER_INTERFACE)?;
+            Some(Controller {
+                owner: owner.to_owned(),
+                ..Controller::from_props(path, props)
+            })
+        })
+        .collect();
+    controllers.sort_by_key(|c| c.connection != connection::CABLE);
+    (pads, controllers)
+}
+
+/// One view of both services. A controller that just got a cable can still
+/// be on its receiver for a moment: it is the same one, and the cable counts.
+pub(crate) fn merge(
+    driver: Option<Status>,
+    pads: Option<(Pads, Vec<Controller>)>,
+) -> Option<Status> {
+    let Some((pads, controllers)) = pads else {
+        return driver;
+    };
+    let mut status = driver.unwrap_or_else(|| Status {
+        // Nobody is there who offers anything for a receiver.
+        features: Some(Vec::new()),
+        ..Status::default()
+    });
+    for r in &mut status.receivers {
+        r.controllers
+            .retain(|c| !controllers.iter().any(|other| same(c, other)));
+    }
+    status.pads = Some(pads);
+    status.without_receiver = controllers;
+    Some(status)
+}
+
+/// Whether both are one controller, told by its serial number. An ID that
+/// stands for a model, because there is no such number, says nothing.
+fn same(c: &Controller, without_receiver: &Controller) -> bool {
+    let other = without_receiver;
+    let serial = |f: &Vec<String>| f.iter().any(|f| f == features::SERIAL);
+    !c.id.is_empty()
+        && c.id == other.id
+        && c.id_stable
+        && other.id_stable
+        && other.features.as_ref().is_some_and(serial)
 }
 
 /// Record the answering service's unique name everywhere.
@@ -539,5 +706,82 @@ mod tests {
         let none = manager(10, Some(Vec::<String>::new().into()));
         assert_eq!(none.features, Some(Vec::new()));
         assert!(!features::ALL.iter().any(|f| none.offers(f)));
+    }
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn pad(owner: &str, words: Option<&[&str]>) -> Controller {
+        Controller {
+            path: format!("/{owner}/controller1"),
+            id: ID.into(),
+            id_stable: true,
+            owner: owner.into(),
+            features: words.map(|w| w.iter().map(|w| (*w).to_owned()).collect()),
+            ..Controller::default()
+        }
+    }
+
+    fn driver() -> Status {
+        Status {
+            interface_version: "1.19".into(),
+            features: Some(vec!["pairing".into(), "battery".into(), "tuning".into()]),
+            receivers: vec![Receiver {
+                state: "ready".into(),
+                controllers: vec![pad(":1", None)],
+                ..Receiver::default()
+            }],
+            owner: ":1".into(),
+            ..Status::default()
+        }
+    }
+
+    fn pads(words: &[&str]) -> (Pads, Vec<Controller>) {
+        let service = Pads {
+            interface_version: "1.19".into(),
+            features: Some(vec!["tuning".into(), "serial".into()]),
+            owner: ":2".into(),
+            ..Pads::default()
+        };
+        (service, vec![pad(":2", Some(words))])
+    }
+
+    #[test]
+    fn a_controller_on_cable_and_receiver_is_listed_once() {
+        let s = merge(Some(driver()), Some(pads(&["serial"]))).unwrap_or_default();
+        let owners: Vec<&str> = s.controllers().map(|c| c.owner.as_str()).collect();
+        assert_eq!(owners, [":2"]);
+        assert!(s.driver_runs() && !s.does_without_receiver());
+        // The ID stands for the model: these may be two controllers.
+        let s = merge(Some(driver()), Some(pads(&["tuning"]))).unwrap_or_default();
+        assert_eq!(s.controllers().count(), 2);
+    }
+
+    #[test]
+    fn either_service_alone() {
+        assert_eq!(merge(None, None), None);
+        assert_eq!(merge(Some(driver()), None), Some(driver()));
+        assert!(driver().driver_runs());
+        let s = merge(None, Some(pads(&["tuning"]))).unwrap_or_default();
+        assert!(!s.driver_runs() && s.does_without_receiver());
+        assert!(!s.offers(features::PAIRING));
+        assert_eq!(s.receiver(), None);
+    }
+
+    #[test]
+    fn each_controller_has_the_features_of_its_own_service() {
+        let s = merge(Some(driver()), Some(pads(&["rumble"]))).unwrap_or_default();
+        let of = |i: usize, f: &str| {
+            let c = s.controllers().nth(i).cloned().unwrap_or_default();
+            s.for_controller(&c).offers(f)
+        };
+        assert!(of(0, "battery") && of(0, "tuning") && !of(0, "rumble"));
+        assert!(of(1, "rumble") && !of(1, "tuning") && !of(1, "battery"));
+        // What belongs to the service stays in sight.
+        let mut with_own = driver();
+        with_own.receivers[0].controllers[0].features = Some(vec!["input".into()]);
+        let c = with_own.receivers[0].controllers[0].clone();
+        let view = with_own.for_controller(&c);
+        assert!(view.offers("pairing") && view.offers("input") && !view.offers("battery"));
+        assert_eq!(view.for_controller(&c), view);
     }
 }

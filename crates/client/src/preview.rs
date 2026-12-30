@@ -324,6 +324,7 @@ impl Drop for StickPreview {
 /// Why the service is not even asked for a preview, if so. Without a
 /// feature list, a controller without tuning is the sign that there is none.
 fn refusal(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     if s.minor_version() < PREVIEW_SINCE {
         Some("the driver service is older than interface 1.8")
     } else if s.features.is_none() && !c.has_tuning() {

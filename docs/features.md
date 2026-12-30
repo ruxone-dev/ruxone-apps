@@ -42,6 +42,8 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Several receivers | **Unverified** | **Unverified** | **Unverified** |
 | What the driver lacks is greyed out | `ruxone-controllers`, with an older ruxone-us | **Unverified** | **Unverified** |
 
+**Controllers on a USB cable** (through `ruxone-pads`): **unverified** for every feature, tried with the fake service only.
+
 ## Where the results are
 
 - [What was tested](development.md#what-was-tested): each run of these programs, with its date.

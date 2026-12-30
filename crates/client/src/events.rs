@@ -16,8 +16,18 @@ pub enum Event {
         backend: String,
         backend_version: String,
     },
-    /// The driver service left the bus.
+    /// The driver service left the bus, and with it its receivers and the
+    /// controllers on them.
     ServiceStopped,
+    /// `ruxone-pads`, the service for controllers without a receiver,
+    /// appeared on the bus.
+    PadsStarted {
+        backend: String,
+        backend_version: String,
+    },
+    /// It left the bus. Its controllers go on as their driver made them,
+    /// without the settings, but are not listed.
+    PadsStopped,
     /// Receiver state changed (including absent ↔ present, and a
     /// receiver object that went: `absent`).
     ReceiverState {
@@ -61,23 +71,51 @@ pub enum Event {
     },
 }
 
-/// Events that turn `old` into `new` (`None` = no service). Order: service,
-/// receiver, pairing, removed controllers, changed, added.
+/// Events that turn `old` into `new` (`None` = no service). Order: driver
+/// service, receiver, pairing, removed controllers, changed, added; then the
+/// same for `ruxone-pads`. Each service is compared on its own, and only
+/// with the same instance of it: after a restart the object paths may be
+/// those of other controllers.
 pub fn diff(old: Option<&Status>, new: Option<&Status>) -> Vec<Event> {
     let mut events = Vec::new();
-    match (old, new) {
-        (None, None) => {}
-        (Some(_), None) => events.push(Event::ServiceStopped),
-        (None, Some(new)) => {
+    let driver = |s: Option<&Status>| s.filter(|s| s.driver_runs()).map(|s| s.owner.clone());
+    let same = driver(old) == driver(new);
+    if !same && driver(old).is_some() {
+        events.push(Event::ServiceStopped);
+    }
+    if let Some(new) = new.filter(|s| s.driver_runs()) {
+        if !same {
             events.push(Event::ServiceStarted {
                 backend: new.backend.clone(),
                 backend_version: new.backend_version.clone(),
             });
-            diff_receivers(&[], &new.receivers, &mut events);
         }
-        (Some(old), Some(new)) => diff_receivers(&old.receivers, &new.receivers, &mut events),
+        let before = old.filter(|_| same).map_or(&[][..], |s| &s.receivers);
+        diff_receivers(before, &new.receivers, &mut events);
     }
+    diff_pads(old, new, &mut events);
     events
+}
+
+fn diff_pads(old: Option<&Status>, new: Option<&Status>, events: &mut Vec<Event>) {
+    let pads = |s: Option<&Status>| s.and_then(|s| s.pads.as_ref()).map(|p| p.owner.clone());
+    let same = pads(old) == pads(new);
+    if !same && pads(old).is_some() {
+        events.push(Event::PadsStopped);
+    }
+    let Some((new, service)) = new.and_then(|s| Some((s, s.pads.as_ref()?))) else {
+        return;
+    };
+    if !same {
+        events.push(Event::PadsStarted {
+            backend: service.backend.clone(),
+            backend_version: service.backend_version.clone(),
+        });
+    }
+    let before = old
+        .filter(|_| same)
+        .map_or(&[][..], |s| &s.without_receiver);
+    diff_controllers(before, &new.without_receiver, events);
 }
 
 /// Each receiver against the one with its path; one that went is diffed
@@ -116,13 +154,17 @@ fn diff_receiver(old: Option<&Receiver>, new: &Receiver, events: &mut Vec<Event>
     } else if old.pairing && !new.pairing {
         events.push(Event::PairingStopped { receiver });
     }
-    for gone in old.controllers.iter().filter(|c| !has(new, &c.path)) {
+    diff_controllers(&old.controllers, &new.controllers, events);
+}
+
+fn diff_controllers(old: &[Controller], new: &[Controller], events: &mut Vec<Event>) {
+    for gone in old.iter().filter(|c| !has(new, &c.path)) {
         events.push(Event::ControllerRemoved {
             controller: gone.clone(),
         });
     }
-    for now in &new.controllers {
-        let Some(before) = old.controllers.iter().find(|c| c.path == now.path) else {
+    for now in new {
+        let Some(before) = old.iter().find(|c| c.path == now.path) else {
             continue;
         };
         if before.state != now.state {
@@ -145,15 +187,15 @@ fn diff_receiver(old: Option<&Receiver>, new: &Receiver, events: &mut Vec<Event>
             });
         }
     }
-    for added in new.controllers.iter().filter(|c| !has(old, &c.path)) {
+    for added in new.iter().filter(|c| !has(old, &c.path)) {
         events.push(Event::ControllerAdded {
             controller: added.clone(),
         });
     }
 }
 
-fn has(receiver: &Receiver, path: &str) -> bool {
-    receiver.controllers.iter().any(|c| c.path == path)
+fn has(controllers: &[Controller], path: &str) -> bool {
+    controllers.iter().any(|c| c.path == path)
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ruxone_ipc::{ControllerState, NAME_MAX_CHARS, ReceiverState, features};
+use ruxone_ipc::{ControllerState, NAME_MAX_CHARS, ReceiverState, connection, features};
 
 use crate::client::{GuideLight, GuideLightSetting};
 use crate::deadzone::{RestStep, Suggestion};
@@ -28,10 +28,26 @@ pub fn controller_wake(s: &Status) -> Option<&'static str> {
 
 /// Why the running driver cannot do what `feature` (a word of
 /// [`ruxone_ipc::features`]) stands for; `None` when it offers it, or does
-/// not say (interface before 1.10).
+/// not say (interface before 1.10). About one controller, ask with
+/// [`Status::for_controller`].
 pub fn not_offered(s: &Status, feature: &str) -> Option<&'static str> {
     if s.offers(feature) {
         return None;
+    }
+    if !s.driver_runs() {
+        return Some("it needs the Xbox Wireless Adapter and its driver");
+    }
+    // Without a receiver: another controller here can have it.
+    if s.backend == PADS_BACKEND {
+        match feature {
+            features::TUNING => return Some("this controller cannot be tuned on a cable yet"),
+            features::PROFILES => return Some("this controller has no profiles on a cable yet"),
+            features::BUTTON_MAP => {
+                return Some("the buttons of this controller cannot be remapped on a cable yet");
+            }
+            features::POWER_OFF => return Some("a controller on a cable cannot be turned off"),
+            _ => {}
+        }
     }
     Some(match feature {
         features::PAIRING => "this driver cannot pair controllers",
@@ -70,6 +86,9 @@ pub fn not_offered(s: &Status, feature: &str) -> Option<&'static str> {
     })
 }
 
+/// `Backend` of the service for controllers without a receiver.
+const PADS_BACKEND: &str = "ruxone-pads";
+
 /// A reason (`this driver …`) on its own: `This driver …`.
 pub fn sentence(why: &str) -> String {
     let mut chars = why.chars();
@@ -80,8 +99,12 @@ pub fn sentence(why: &str) -> String {
 
 /// Why a setting of this controller cannot be changed, if so.
 pub fn no_settings(s: &Status, c: &Controller) -> Option<&'static str> {
-    if let Some(why) = not_offered(s, features::SERIAL) {
-        Some(why)
+    let s = &s.for_controller(c);
+    // Without a serial number the ID can stand for the model: see
+    // [`shared_settings`].
+    let serial = not_offered(s, features::SERIAL).filter(|_| shared_settings(s, c).is_none());
+    if serial.is_some() {
+        serial
     } else if c.id.is_empty() {
         Some("its ID is not known yet; try again in a second")
     } else if !c.id_stable && c.is_unencrypted() {
@@ -93,9 +116,51 @@ pub fn no_settings(s: &Status, c: &Controller) -> Option<&'static str> {
     }
 }
 
+/// For a controller whose stable ID stands for its model, because it gave no
+/// serial number that could tell it from others.
+pub fn shared_settings(s: &Status, c: &Controller) -> Option<&'static str> {
+    let shared = c.is_without_receiver()
+        && c.id_stable
+        && !c.id.is_empty()
+        && !s.for_controller(c).offers(features::SERIAL);
+    shared.then_some(
+        "It gave no serial number: its name and settings are shared with every controller of \
+         its model on a cable.",
+    )
+}
+
+/// What the first setting of a controller without a receiver does, while it
+/// has none.
+pub fn first_setting(s: &Status, c: &Controller) -> Option<&'static str> {
+    let untouched = c.is_without_receiver()
+        && no_tuning(s, c).is_none()
+        && c.profiles.len() <= 1
+        && c.button_map.is_empty()
+        && c.tuning.is_default();
+    untouched.then_some(
+        "With its first stick, trigger, rumble or button setting it reconnects once. A game that \
+         runs may need a restart.",
+    )
+}
+
+/// How a controller is connected, as lists group them.
+pub fn connection(c: &Controller) -> &'static str {
+    match c.connection.as_str() {
+        "" | connection::RECEIVER => "Receiver",
+        connection::CABLE => "Cable",
+        connection::BLUETOOTH => "Bluetooth",
+        _ => "Other",
+    }
+}
+
+/// In place of the receiver's state while nobody needs one
+/// ([`Status::does_without_receiver`]).
+pub const RECEIVER_NOT_NEEDED: &str = "Not needed for the cable";
+
 /// Why this controller's sticks and triggers cannot be tuned now; `None`
 /// when they can.
 pub fn no_tuning(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     if let Some(why) = not_offered(s, features::TUNING) {
         Some(why)
     } else if !c.has_tuning() {
@@ -108,11 +173,12 @@ pub fn no_tuning(s: &Status, c: &Controller) -> Option<&'static str> {
 /// [`no_tuning`] for one setting: the rumble strength is a feature of its
 /// own.
 pub fn no_tuning_of(s: &Status, c: &Controller, setting: Setting) -> Option<&'static str> {
-    no_tuning(s, c).or_else(|| setting_not_offered(s, setting))
+    no_tuning(s, c).or_else(|| setting_not_offered(&s.for_controller(c), setting))
 }
 
 /// Why the deadzones of this controller cannot be measured, if so.
 pub fn no_measuring(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     no_tuning(s, c)
         .or_else(|| not_offered(s, features::PREVIEW))
         .or_else(|| {
@@ -185,6 +251,7 @@ pub fn setting_not_offered(s: &Status, setting: Setting) -> Option<&'static str>
 
 /// Why trigger rumble of this controller cannot be switched, if so.
 pub fn no_trigger_rumble(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     if let Some(why) = not_offered(s, features::TRIGGER_RUMBLE) {
         Some(why)
     } else if !c.has_trigger_rumble() {
@@ -199,6 +266,7 @@ pub const CHATPAD_RISK: &str = "A Chatpad types like a keyboard, for every user 
 
 /// Why a Chatpad on this controller cannot be switched on or off, if so.
 pub fn no_chatpad(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     if let Some(why) = not_offered(s, features::CHATPAD) {
         Some(why)
     } else if !c.has_chatpad() {
@@ -220,11 +288,13 @@ pub fn chatpad_set(c: &Controller, on: bool) -> String {
 
 /// Why this controller's profiles cannot be shown or changed, if so.
 pub fn no_profiles(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     not_offered(s, features::PROFILES).or_else(|| no_kept_profiles(s, c))
 }
 
 /// Why this controller's buttons cannot be remapped, if so.
 pub fn no_button_map(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     not_offered(s, features::BUTTON_MAP).or_else(|| no_kept_profiles(s, c))
 }
 
@@ -280,6 +350,11 @@ pub const NO_SERVICE_HELP: &str = "The driver runs only while the Xbox Wireless 
      plugged in. Plug it in; this page updates by itself.\n\nIf it is plugged in, check that a \
      driver is installed and running: the service is ruxone-us, or ruxoned for the kernel drivers \
      ruxone and ruxone-c. ruxone-us stops while xone has the receiver: unload xone first.";
+
+/// Only `ruxone-pads` runs, and no controller is there.
+pub const NO_CONTROLLER_HELP: &str = "Plug a controller in with a USB cable; this page updates by \
+     itself.\n\nWithout a cable, a controller needs the Xbox Wireless Adapter and its driver. That \
+     driver is not running: it runs only while the adapter is plugged in.";
 
 /// [`NO_SERVICE_HELP`] in one line, for the command line.
 pub const NO_SERVICE_HINT: &str = "It runs only while the Xbox Wireless Adapter is plugged in. If \
@@ -702,6 +777,7 @@ pub fn idle_not_authorized(minutes: u32) -> String {
 
 /// Why the Guide light of this controller cannot be set, if so.
 pub fn no_guide_light(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     if let Some(why) = not_offered(s, features::GUIDE_LED) {
         Some(why)
     } else if !s.has_guide_light() {
@@ -727,6 +803,7 @@ pub fn identify_not_offered(s: &Status) -> Option<&'static str> {
 
 /// Why this controller cannot be asked to show itself, if so.
 pub fn no_identify(s: &Status, c: &Controller) -> Option<&'static str> {
+    let s = &s.for_controller(c);
     identify_not_offered(s).or_else(|| {
         (c.state() != Some(ControllerState::Connected))
             .then_some("the controller is not connected yet")
@@ -735,6 +812,7 @@ pub fn no_identify(s: &Status, c: &Controller) -> Option<&'static str> {
 
 /// Toast after a controller was asked to show itself.
 pub fn identify_started(s: &Status, c: &Controller) -> String {
+    let s = &s.for_controller(c);
     let what = match (s.offers(features::RUMBLE), s.offers(features::GUIDE_LED)) {
         (true, false) => "rumbles",
         (false, true) => "blinks",
@@ -746,6 +824,7 @@ pub fn identify_started(s: &Status, c: &Controller) -> String {
 /// How long a Guide light that is set now lasts (interface 1.8 keeps it for
 /// a controller that is recognised again).
 pub fn guide_light_lasts(s: &Status, c: &Controller) -> &'static str {
+    let s = &s.for_controller(c);
     if s.minor_version() >= 8 && no_settings(s, c).is_none() {
         "Kept for this controller"
     } else {
@@ -823,6 +902,13 @@ pub fn event_text(event: &Event) -> String {
             backend_version,
         } => format!("Driver service started ({backend} {backend_version})"),
         Event::ServiceStopped => "Driver service stopped".into(),
+        Event::PadsStarted {
+            backend,
+            backend_version,
+        } => format!("Service for controllers on a cable started ({backend} {backend_version})"),
+        Event::PadsStopped => {
+            "Service for controllers on a cable stopped: they go on without their settings".into()
+        }
         Event::ReceiverState {
             receiver,
             state,
@@ -858,6 +944,12 @@ pub fn event_text(event: &Event) -> String {
         Event::ControllerAdded { controller } => {
             let label = controller_label(controller);
             match controller.state() {
+                Some(ControllerState::Connected) if controller.is_without_receiver() => {
+                    format!(
+                        "{label} connected ({})",
+                        connection(controller).to_lowercase()
+                    )
+                }
                 Some(ControllerState::Connected) => format!("{label} connected"),
                 Some(ControllerState::Failed) => format!("{label}: authentication failed"),
                 _ => format!("{label} connecting"),
@@ -1305,6 +1397,59 @@ mod tests {
         // Words of a later version are no trouble.
         s.features = Some(vec!["new-thing".into()]);
         assert!(refused(&s, &c).iter().all(Option::is_some));
+    }
+
+    /// On a cable, beside no driver service: `features` are its own.
+    fn on_cable(words: &[&str]) -> (Status, Controller) {
+        let c = Controller {
+            connection: "cable".into(),
+            owner: ":2".into(),
+            features: Some(words.iter().map(|w| (*w).to_owned()).collect()),
+            ..ready_pad()
+        };
+        let s = Status {
+            pads: Some(crate::Pads {
+                backend: PADS_BACKEND.into(),
+                interface_version: "1.19".into(),
+                owner: ":2".into(),
+                ..crate::Pads::default()
+            }),
+            features: Some(Vec::new()),
+            without_receiver: vec![c.clone()],
+            ..Status::default()
+        };
+        (s, c)
+    }
+
+    #[test]
+    fn a_controller_on_a_cable_is_asked_itself() {
+        use features::{BUTTON_MAP, INPUT, NAMES, PREVIEW, PROFILES, RUMBLE, SERIAL, TUNING};
+        let all = [
+            INPUT, RUMBLE, NAMES, SERIAL, TUNING, PROFILES, BUTTON_MAP, PREVIEW,
+        ];
+        let (s, c) = on_cable(&all);
+        assert_eq!(no_tuning(&s, &c), None);
+        assert_eq!(no_button_map(&s, &c), None);
+        assert_eq!(no_identify(&s, &c), None);
+        assert!(identify_started(&s, &c).ends_with("rumbles now"));
+        assert_eq!(
+            no_guide_light(&s, &c),
+            Some("this driver cannot set the Guide light")
+        );
+        assert_eq!(shared_settings(&s, &c), None);
+        // A layout that is not known: only listed.
+        let (s, c) = on_cable(&[INPUT, NAMES, SERIAL]);
+        assert_eq!(
+            no_tuning(&s, &c),
+            Some("this controller cannot be tuned on a cable yet")
+        );
+        assert_eq!(no_settings(&s, &c), None);
+        assert_eq!(first_setting(&s, &c), None);
+        // Without a serial number the settings are the model's.
+        let (s, c) = on_cable(&[INPUT, NAMES, TUNING]);
+        assert_eq!(no_tuning(&s, &c), None);
+        assert!(shared_settings(&s, &c).is_some());
+        assert!(not_offered(&s, features::PAIRING).is_some_and(|w| w.contains("Adapter")));
     }
 
     #[test]

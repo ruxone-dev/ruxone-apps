@@ -181,6 +181,17 @@ fn need(s: &Status, feature: &str) -> Result<(), ClientError> {
     }
 }
 
+/// What belongs to the driver service or a receiver needs that service, not
+/// only the one for controllers on a cable.
+fn driver(client: &Client) -> Result<Status, ClientError> {
+    let s = client.status()?;
+    if s.driver_runs() {
+        Ok(s)
+    } else {
+        Err(ClientError::NoService)
+    }
+}
+
 fn profile(
     cli: &Cli,
     client: &Client,
@@ -352,7 +363,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
             receiver,
         } => return pair(cli, client, *timeout, *wait, receiver.as_deref()),
         Cmd::StopPairing { receiver } => {
-            let s = client.status()?;
+            let s = driver(client)?;
             need(&s, features::PAIRING)?;
             let targets: Vec<&ruxone_client::Receiver> = match receiver {
                 Some(name) => vec![named_receiver(&s, name)?],
@@ -378,7 +389,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
         Cmd::Rename { controller, name } => {
             let s = client.status()?;
             let c = find_controller(&s, controller)?;
-            let why = wording::not_offered(&s, features::NAMES);
+            let why = wording::not_offered(&s.for_controller(c), features::NAMES);
             if let Some(why) = why.or_else(|| wording::no_settings(&s, c)) {
                 return Err(ClientError::NotSupported(format!(
                     "{} cannot be named: {why}",
@@ -402,7 +413,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
         Cmd::Disconnect { controller } => {
             let s = client.status()?;
             let c = find_controller_exact(&s, controller)?;
-            need(&s, features::POWER_OFF)?;
+            need(&s.for_controller(c), features::POWER_OFF)?;
             client.disconnect(c)?;
             say(
                 cli,
@@ -413,7 +424,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
             let s = client.status()?;
             let c = find_controller(&s, controller)?;
             // Not connected yet is the service's to say, as for `rumble`.
-            if let Some(why) = wording::identify_not_offered(&s) {
+            if let Some(why) = wording::identify_not_offered(&s.for_controller(c)) {
                 return Err(ClientError::NotSupported(why.into()));
             }
             client.identify(c)?;
@@ -422,7 +433,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
         Cmd::Rumble { controller } => {
             let s = client.status()?;
             let c = find_controller(&s, controller)?;
-            need(&s, features::RUMBLE)?;
+            need(&s.for_controller(c), features::RUMBLE)?;
             client.test_rumble(c)?;
             say(cli, &format!("Rumbling {}", wording::controller_label(c)));
         }
@@ -430,7 +441,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
             let s = client.status()?;
             let c = find_controller(&s, controller)?;
             let label = wording::controller_label(c);
-            need(&s, features::TRIGGER_RUMBLE)?;
+            need(&s.for_controller(c), features::TRIGGER_RUMBLE)?;
             if !c.has_trigger_rumble() {
                 return Err(ClientError::NotSupported(
                     "this driver cannot play a game's rumble on the triggers".into(),
@@ -463,7 +474,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
             let s = client.status()?;
             let c = find_controller(&s, controller)?;
             let label = wording::controller_label(c);
-            need(&s, features::CHATPAD)?;
+            need(&s.for_controller(c), features::CHATPAD)?;
             if !c.has_chatpad() {
                 return Err(ClientError::NotSupported(
                     "this driver is too old for a Chatpad setting".into(),
@@ -516,7 +527,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
             tune(cli, client, out, (&s, c), pairs, *reset)?;
         }
         Cmd::Wake { set } => {
-            let s = client.status()?;
+            let s = driver(client)?;
             if wording::controller_wake(&s).is_none() {
                 return Err(ClientError::NotSupported(
                     "this driver is too old for the wake setting".into(),
@@ -547,7 +558,7 @@ fn run(cli: &Cli, client: &Client) -> Result<u8, ClientError> {
             }
         }
         Cmd::Idle { set } => {
-            let s = client.status()?;
+            let s = driver(client)?;
             let Some(now) = s.idle_power_off else {
                 return Err(ClientError::NotSupported(
                     "this driver is too old for the idle time".into(),
@@ -696,16 +707,39 @@ fn json(out: &mut impl Write, value: &impl serde::Serialize) {
 
 fn print_status(out: &mut impl Write, s: &Status) {
     let now = now_us();
+    if s.driver_runs() {
+        let _ = writeln!(
+            out,
+            "Driver       {} {} · interface {}",
+            s.backend, s.backend_version, s.interface_version
+        );
+        print_receivers(out, s, now);
+    } else if s.does_without_receiver() {
+        let _ = writeln!(out, "Receiver     {}", wording::RECEIVER_NOT_NEEDED);
+    } else {
+        let _ = writeln!(out, "Driver       not running");
+        let _ = writeln!(out, "             {}", wording::NO_SERVICE_HINT);
+    }
+    let Some(p) = &s.pads else { return };
+    // Its version also without a controller: for bug reports.
     let _ = writeln!(
         out,
-        "Driver       {} {} · interface {}",
-        s.backend, s.backend_version, s.interface_version
+        "Cable        {} {} · interface {}",
+        p.backend, p.backend_version, p.interface_version
     );
+    print_controllers(out, s, &s.without_receiver, now);
+}
+
+fn print_receivers(out: &mut impl Write, s: &Status, now: u64) {
     if let Some(wake) = wording::controller_wake(s) {
         let _ = writeln!(out, "Wake         {wake}");
     }
     if let Some(idle) = wording::idle_power_off(s) {
         let _ = writeln!(out, "Idle off     {idle}");
+    }
+    if s.does_without_receiver() {
+        let _ = writeln!(out, "Receiver     {}", wording::RECEIVER_NOT_NEEDED);
+        return;
     }
     if s.receivers.is_empty() {
         let _ = writeln!(out, "Receiver     none reported");
@@ -738,14 +772,17 @@ fn print_receiver(
     if r.is_ready() && s.offers(features::PAIRING) {
         let _ = writeln!(out, "Pairing      {}", wording::pairing_text(r, now));
     }
-    let _ = writeln!(out, "Controllers  {}", r.controllers.len());
-    let width = r
-        .controllers
+    print_controllers(out, s, &r.controllers, now);
+}
+
+fn print_controllers(out: &mut impl Write, s: &Status, controllers: &[Controller], now: u64) {
+    let _ = writeln!(out, "Controllers  {}", controllers.len());
+    let width = controllers
         .iter()
         .map(|c| controller_title(c).chars().count())
         .max()
         .unwrap_or(0);
-    for c in &r.controllers {
+    for c in controllers {
         let _ = writeln!(out, "  {}", controller_line(c, width, now));
         if let Some(battery) = wording::battery_status(c) {
             let _ = writeln!(out, "    {battery}");
@@ -758,6 +795,9 @@ fn print_receiver(
         }
         if let Some(help) = wording::controller_help(c) {
             let _ = writeln!(out, "    {help}");
+        }
+        if let Some(shared) = wording::shared_settings(s, c) {
+            let _ = writeln!(out, "    {shared}");
         }
     }
 }
@@ -794,8 +834,8 @@ fn print_list(out: &mut impl Write, s: &Status) {
     }
     let _ = writeln!(
         out,
-        "{:<22} {:<28} {:<15} {:<9} CONNECTED",
-        "NAME", "MODEL", "STATE", "ID"
+        "{:<22} {:<28} {:<15} {:<9} {:<9} CONNECTED",
+        "NAME", "MODEL", "STATE", "ID", "ON"
     );
     for c in controllers {
         let name = if c.name.is_empty() {
@@ -806,9 +846,10 @@ fn print_list(out: &mut impl Write, s: &Status) {
         let id = if c.id.is_empty() { "-" } else { c.short_id() };
         let _ = writeln!(
             out,
-            "{name:<22} {:<28} {:<15} {id:<9} {}",
+            "{name:<22} {:<28} {:<15} {id:<9} {:<9} {}",
             c.model,
             wording::controller_state(c),
+            wording::connection(c).to_lowercase(),
             wording::duration_since(c.connected_since, now)
         );
     }
@@ -823,7 +864,7 @@ fn pair(
 ) -> Result<u8, ClientError> {
     let seconds = ruxone_client::pairing_seconds(timeout)
         .map_err(|e| ClientError::InvalidArgs(format!("--timeout: {e}")))?;
-    let s = client.status()?;
+    let s = driver(client)?;
     need(&s, features::PAIRING)?;
     let r = match name {
         Some(name) => named_receiver(&s, name)?,

@@ -10,7 +10,8 @@ use ruxone_client::follow::{Link, Update, follow};
 use ruxone_client::resolve::find_controller;
 use ruxone_client::{Bus, Client, ClientError, Event, GuideLight, GuideLightSetting, exit};
 use ruxone_fake_service::{
-    Behaviour, Call, CallLog, FakeService, FixedService, Kernel, TestBus, Versions, scenario,
+    Behaviour, Call, CallLog, FakeService, FixedService, Kernel, TestBus, Versions, cable,
+    connected, on_cable, scenario,
 };
 use ruxone_ipc::{Command, ControllerState, ReceiverState};
 
@@ -648,6 +649,7 @@ fn stick_preview() {
     assert!(old.outdated(&s, &c, Duration::from_secs(3)));
     assert!(!old.outdated(&seven, &c, Duration::from_secs(3)));
     let mut bare = c.clone();
+    bare.features = None;
     bare.tuning = ruxone_client::Tuning::default();
     let nine = ruxone_client::Status {
         interface_version: "1.9".into(),
@@ -760,4 +762,206 @@ fn following_goes_on_after_an_error() {
     for _ in 0..2 {
         assert!(matches!(next(), Update::Down(Link::Lost(_))));
     }
+}
+
+fn pads(bus: &TestBus) -> FakeService {
+    FakeService::start_pads(Some(&bus.address), cable(), Behaviour::default()).unwrap()
+}
+
+/// Everything that comes until `done`, or a failure after a while.
+fn events_until(
+    watch: &mut ruxone_client::Watcher,
+    done: impl Fn(&[Event], Option<&ruxone_client::Status>) -> bool,
+) -> Vec<Event> {
+    let mut seen = Vec::new();
+    let start = Instant::now();
+    while !done(&seen, watch.current()) {
+        assert!(start.elapsed() < WAIT, "{seen:?}");
+        seen.extend(watch.next(Some(Duration::from_millis(200))).unwrap());
+    }
+    // And what follows at once.
+    seen.extend(watch.next(Some(Duration::from_millis(300))).unwrap());
+    seen
+}
+
+fn count(s: Option<&ruxone_client::Status>) -> usize {
+    s.map_or(0, |s| s.controllers().count())
+}
+
+#[test]
+fn controllers_of_both_services_are_one_list() {
+    use ruxone_client::{Setting, TuneValue};
+    let Some((bus, driver, client)) = setup("two-pads", Behaviour::default()) else {
+        return;
+    };
+    let pads = pads(&bus);
+    eventually(&client, "four controllers", |s| {
+        s.controllers().count() == 4
+    });
+    let s = client.status().unwrap();
+    assert_eq!(s.backend, "ruxone-us");
+    assert_eq!(s.pads.as_ref().unwrap().backend, "ruxone-pads");
+    let how: Vec<&str> = s.controllers().map(|c| c.connection.as_str()).collect();
+    assert_eq!(how, ["receiver", "receiver", "cable", "cable"]);
+    let c = s.without_receiver[0].clone();
+    assert_eq!(c.driver, "xpad");
+
+    // Each call goes to the service that has the controller.
+    client.rename(&c, "Desk").unwrap();
+    client
+        .set_tuning(&c, &[(Setting::LeftInner, TuneValue::Percent(12))])
+        .unwrap();
+    client.test_rumble(&c).unwrap();
+    eventually(&client, "tuned", |s| {
+        let c = s.controller_by_path(&c.path).unwrap();
+        c.name == "Desk" && c.tuning.get(Setting::LeftInner) == TuneValue::Percent(12)
+    });
+    assert_eq!(find_controller(&s, c.short_id()).unwrap().path, c.path);
+    eventually(&client, "rumble", |_| !pads.commands().is_empty());
+    assert!(driver.commands().is_empty());
+    // What it cannot do is refused, and known before.
+    assert!(client.disconnect(&c).is_err());
+    assert!(!s.for_controller(&c).offers("power-off"));
+    let e = client
+        .set_tuning(
+            &s.without_receiver[1],
+            &[(Setting::LeftInner, TuneValue::Percent(12))],
+        )
+        .unwrap_err();
+    assert!(matches!(e, ClientError::NotSupported(_)), "{e:?}");
+}
+
+#[test]
+fn each_service_comes_and_goes_alone() {
+    let Some((bus, driver, client)) = setup("two-pads", Behaviour::default()) else {
+        return;
+    };
+    eventually(&client, "two controllers", |s| s.controllers().count() == 2);
+    let mut watch = client.watch().unwrap();
+    let of_driver = |e: &Event| matches!(e, Event::ServiceStopped | Event::ServiceStarted { .. });
+    let of_pads = |e: &Event| matches!(e, Event::PadsStopped | Event::PadsStarted { .. });
+
+    let first = pads(&bus);
+    let seen = events_until(&mut watch, |_, s| count(s) == 4);
+    assert!(matches!(seen[0], Event::PadsStarted { .. }), "{seen:?}");
+    assert!(!seen.iter().any(of_driver), "{seen:?}");
+
+    // It stops: those on the receiver stay, without a word about them.
+    drop(first);
+    let seen = events_until(&mut watch, |_, s| count(s) == 2);
+    assert_eq!(seen, [Event::PadsStopped]);
+
+    // The driver stops: those on a cable stay.
+    let second = pads(&bus);
+    events_until(&mut watch, |_, s| count(s) == 4);
+    drop(driver);
+    let seen = events_until(&mut watch, |_, s| count(s) == 2);
+    assert_eq!(seen, [Event::ServiceStopped]);
+    let s = watch.current().unwrap();
+    assert!(!s.driver_runs() && s.does_without_receiver());
+    assert_eq!(Link::after_read(Some(s)), Link::Up);
+    let e = client.set_controller_wake(s, true).unwrap_err();
+    assert_eq!(e, ClientError::NoService);
+
+    // It is back, while the other one runs.
+    let _driver = FakeService::start(
+        Some(&bus.address),
+        scenario("two-pads").unwrap(),
+        Behaviour::default(),
+    )
+    .unwrap();
+    let seen = events_until(&mut watch, |_, s| count(s) == 4);
+    assert!(matches!(seen[0], Event::ServiceStarted { .. }), "{seen:?}");
+    assert!(!seen.iter().any(of_pads), "{seen:?}");
+
+    // A restart within one read: its objects have the same paths.
+    let stale = watch.current().unwrap().without_receiver[0].clone();
+    drop(second);
+    let _third = pads(&bus);
+    let seen = events_until(&mut watch, |seen, s| {
+        seen.contains(&Event::PadsStopped) && count(s) == 4
+    });
+    assert!(!seen.iter().any(of_driver), "{seen:?}");
+    let e = client.rename(&stale, "x").unwrap_err();
+    assert_eq!(e, ClientError::NoService);
+}
+
+#[test]
+fn only_controllers_on_a_cable() {
+    let Some(bus) = TestBus::start() else { return };
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let mut watch = client.watch().unwrap();
+    assert!(watch.current().is_none());
+    let service = pads(&bus);
+    events_until(&mut watch, |_, s| count(s) == 2);
+    // The last one is unplugged; the service stays.
+    service.update(|s| s.controllers.clear());
+    let seen = events_until(&mut watch, |_, s| count(s) == 0);
+    let removed = |e: &&Event| matches!(e, Event::ControllerRemoved { .. });
+    assert_eq!(seen.iter().filter(removed).count(), 2, "{seen:?}");
+    assert_eq!(Link::after_read(watch.current()), Link::NoController);
+    drop(service);
+    let seen = events_until(&mut watch, |_, s| s.is_none());
+    assert_eq!(seen, [Event::PadsStopped]);
+}
+
+/// Right after it got a cable, a controller can still be on its receiver.
+#[test]
+fn a_controller_on_cable_and_receiver_is_one() {
+    let Some((bus, driver, client)) = setup("two-pads", Behaviour::default()) else {
+        return;
+    };
+    eventually(&client, "two controllers", |s| s.controllers().count() == 2);
+    let mut watch = client.watch().unwrap();
+    let mut both = cable();
+    both.controllers = vec![on_cable(connected(2, 0, 0x0b12), true)];
+    let service = FakeService::start_pads(Some(&bus.address), both, Behaviour::default()).unwrap();
+    events_until(&mut watch, |seen, _| {
+        seen.iter()
+            .any(|e| matches!(e, Event::ControllerAdded { .. }))
+    });
+    let how = |s: Option<&ruxone_client::Status>| -> Vec<String> {
+        s.unwrap()
+            .controllers()
+            .map(|c| c.connection.clone())
+            .collect()
+    };
+    assert_eq!(how(watch.current()), ["receiver", "cable"]);
+    // It leaves the receiver, which changes nothing.
+    driver.update(|s| s.controllers.retain(|c| c.key != 2));
+    assert!(
+        watch
+            .next(Some(Duration::from_millis(500)))
+            .unwrap()
+            .is_empty()
+    );
+    // Without the cable it is on the receiver again.
+    driver.update(|s| s.controllers.push(connected(2, 2, 0x0b12)));
+    service.update(|s| s.controllers.clear());
+    events_until(&mut watch, |_, s| how(s) == ["receiver", "receiver"]);
+}
+
+/// A service that has its name but never answers.
+#[test]
+fn a_hanging_service_for_cables_does_not_hide_the_driver() {
+    let Some((bus, _driver, client)) = setup("two-pads", Behaviour::default()) else {
+        return;
+    };
+    eventually(&client, "two controllers", |s| s.controllers().count() == 2);
+    let _silent = zbus::blocking::connection::Builder::address(bus.address.as_str())
+        .unwrap()
+        .name("org.ruxone.Pads1")
+        .unwrap()
+        .build()
+        .unwrap();
+    let silent = zbus::blocking::MessageIterator::from(&_silent);
+    let start = Instant::now();
+    let s = client.status().unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!((s.controllers().count(), s.pads), (2, None));
+    drop(silent);
 }

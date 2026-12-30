@@ -25,6 +25,9 @@
 //! `--idle-power-off MINUTES` fixes the idle time, as the option of
 //! `ruxone-usd` does.
 //!
+//! `cable` serves `org.ruxone.Pads1` instead, as `ruxone-pads` does, with two
+//! controllers on a cable. Start another one beside it for the receiver.
+//!
 //! `--resting` moves the sticks only now and then, to try measuring the
 //! deadzones.
 
@@ -32,14 +35,14 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ruxone_fake_service::{
-    Behaviour, FakeService, FixedService, Installer, Kernel, SCENARIOS, Sticks, Versions,
+    Behaviour, FakeService, FixedService, Installer, Kernel, SCENARIOS, Sticks, Versions, cable,
     connected, ready_receiver, scenario,
 };
 use ruxone_ipc::idle::{IDLE_MAX_MINUTES, parse_minutes};
 use ruxone_ipc::server::StartError;
 use ruxone_ipc::{ReceiverInfo, ReceiverState, exit, features};
 
-const USAGE: &str = "usage: ruxone-fake-service [SCENARIO|cycle|versions] [--address ADDR] [--backend ruxone|ruxone_c] [--features LIST] [--install ok|download|mismatch|exists|none] [--idle-power-off MINUTES] [--resting]";
+const USAGE: &str = "usage: ruxone-fake-service [SCENARIO|cycle|versions|cable] [--address ADDR] [--backend ruxone|ruxone_c] [--features LIST] [--install ok|download|mismatch|exists|none] [--idle-power-off MINUTES] [--resting]";
 
 /// The firmware download of the `no-firmware` scenario.
 const INSTALLER: Installer = Installer {
@@ -129,7 +132,7 @@ fn main() -> ExitCode {
             "--resting" => sticks = Sticks::Resting,
             "-h" | "--help" => {
                 println!(
-                    "{USAGE}\nscenarios: {}, cycle, versions\nfeatures: {}",
+                    "{USAGE}\nscenarios: {}, cycle, versions, cable\nfeatures: {}",
                     SCENARIOS.join(", "),
                     features::ALL.join(", ")
                 );
@@ -156,15 +159,21 @@ fn main() -> ExitCode {
             std::thread::park();
         }
     }
+    let on_cable = name == "cable";
     let cycle = name == "cycle";
-    let Some(initial) = scenario(if cycle { "two-pads" } else { &name }) else {
+    let initial = if on_cable {
+        Some(cable())
+    } else {
+        scenario(if cycle { "two-pads" } else { &name })
+    };
+    let Some(initial) = initial else {
         eprintln!("unknown scenario {name}; try --help");
         return ExitCode::from(exit::USAGE);
     };
     let behaviour = Behaviour {
         pair_after: Some(Duration::from_secs(3)),
         step: Duration::from_millis(700),
-        installer,
+        installer: installer.filter(|_| !on_cable),
         idle_fixed,
         sticks,
         ..Behaviour::default()
@@ -178,13 +187,14 @@ fn main() -> ExitCode {
     };
     let address = address.as_deref();
     let started = match kernel {
+        _ if on_cable => FakeService::start_pads(address, initial, behaviour),
         Some(k) => FakeService::start_kernel(address, initial, behaviour, k),
         None => FakeService::start(address, initial, behaviour),
     };
     let service = match started {
         Ok(s) => s,
         Err(StartError::NameTaken) => {
-            eprintln!("another service owns org.ruxone.Manager1");
+            eprintln!("another service owns the bus name");
             return ExitCode::from(exit::NAME_TAKEN);
         }
         Err(e) => {
@@ -192,7 +202,8 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::ERROR);
         }
     };
-    eprintln!("fake org.ruxone.Manager1 ({name}) serving; Ctrl-C stops it");
+    let bus_name = if name == "cable" { "org.ruxone.Pads1" } else { "org.ruxone.Manager1" };
+    eprintln!("fake {bus_name} ({name}) serving; Ctrl-C stops it");
     let states = [
         ReceiverState::Ready,
         ReceiverState::Absent,

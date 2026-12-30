@@ -578,6 +578,7 @@ impl Ui {
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 Msg::Service(Update::State(events, status)) => {
+                    let status = status.map(|s| *s);
                     let time = local_time("%H:%M:%S");
                     for e in &events {
                         let text = wording::event_text(e);
@@ -821,7 +822,7 @@ impl Ui {
     fn update_facts(&self) {
         let used = {
             let m = self.model.borrow();
-            m.link == Link::NoService || *m.selection.page() == Page::Setup
+            m.link.is_without_driver() || *m.selection.page() == Page::Setup
         };
         if !used
             || self
@@ -1076,7 +1077,12 @@ impl Ui {
             l.upcast::<gtk::Widget>()
         };
         let receiver = m.status.as_ref().and_then(Status::receiver);
+        let unneeded = m.status.as_ref().is_some_and(Status::does_without_receiver);
         let (title, sub) = match (&m.link, receiver) {
+            (Link::Up, _) if unneeded => (
+                "Receiver".to_owned(),
+                wording::RECEIVER_NOT_NEEDED.to_owned(),
+            ),
             (Link::Up, Some(r)) => ("Receiver".to_owned(), receiver_sub(m.status.as_ref(), r)),
             (Link::Up, None) => ("Receiver".to_owned(), "No receiver reported".to_owned()),
             (Link::Starting, _) => ("Receiver".to_owned(), "Connecting…".to_owned()),
@@ -1095,10 +1101,20 @@ impl Ui {
         if matches!(m.selection.page(), Page::Advanced | Page::Setup) {
             select = Some(r.clone());
         }
-        let h = add(&heading("Controllers"), None, &mut targets);
-        h.set_activatable(false);
+        // "Controllers", those on a receiver, also when there is none.
+        if !unneeded {
+            let h = add(&heading("Controllers"), None, &mut targets);
+            h.set_activatable(false);
+        }
+        let mut group = wording::connection(&Controller::default());
         if let Some(s) = &m.status {
             for c in s.controllers() {
+                let on = wording::connection(c);
+                if on != group {
+                    group = on;
+                    let h = add(&heading(on), None, &mut targets);
+                    h.set_activatable(false);
+                }
                 let label = wording::controller_title(c);
                 // The model where the title is not the model already.
                 let model = wording::controller_short_model(c);
@@ -1318,7 +1334,7 @@ impl Ui {
         details.set_halign(gtk::Align::Center);
         self.opens(&details, Page::Advanced);
         body.append(&details);
-        if self.model.borrow().link == Link::NoService {
+        if self.model.borrow().link.is_without_driver() {
             let setup = named(pill("Driver setup", ""), "setup");
             setup.set_halign(gtk::Align::Center);
             self.opens(&setup, Page::Setup);
@@ -1504,6 +1520,8 @@ impl Ui {
     }
 
     fn controller_page(self: &Rc<Self>, s: &Status, c: &Controller) -> gtk::Widget {
+        // Its own service, with what this controller offers.
+        let s = &s.for_controller(c);
         // With the tuning changes not reported yet.
         let c = &self.tune.borrow().shown(c);
         self.tune_rows.borrow_mut().clear();
@@ -1592,6 +1610,9 @@ impl Ui {
             let time = wording::duration_since(c.connected_since, now_us());
             state.push_str(&format!(" for {time}"));
         }
+        if c.is_without_receiver() {
+            state.push_str(&format!(" · {}", wording::connection(c).to_lowercase()));
+        }
         // The model where the title is not the model already.
         facts.append(&dim(
             &if c.model.is_empty() || wording::controller_title(c) == c.model {
@@ -1602,6 +1623,12 @@ impl Ui {
         ));
         if let Some(help) = wording::controller_help(c) {
             facts.append(&dim(help));
+        }
+        if let Some(shared) = wording::shared_settings(s, c) {
+            facts.append(&dim(shared));
+        }
+        if let Some(first) = wording::first_setting(s, c) {
+            facts.append(&dim(first));
         }
         // The profile that every controller starts with needs no words.
         let n = c.button_map.len();
@@ -2804,18 +2831,40 @@ impl Ui {
                     body.append(&self.command_box(command));
                 }
             }
-            let g = adw::PreferencesGroup::builder().title("Driver").build();
-            g.add(&value_row(
-                "Name",
-                &format!("{} {}", s.backend, s.backend_version),
-            ));
-            g.add(&value_row(
-                "Interface",
-                &format!("org.ruxone.Manager1 {}", s.interface_version),
-            ));
-            body.append(&g);
+            if let Some(p) = &s.pads {
+                let g = adw::PreferencesGroup::builder()
+                    .title("Without a receiver")
+                    .build();
+                for c in &s.without_receiver {
+                    g.add(&value_row(
+                        &format!("{}, driver {}", wording::connection(c), c.driver),
+                        &wording::controller_title(c),
+                    ));
+                }
+                g.add(&value_row(
+                    "Service",
+                    &format!("{} {}", p.backend, p.backend_version),
+                ));
+                g.add(&value_row(
+                    "Interface",
+                    &format!("org.ruxone.Pads1 {}", p.interface_version),
+                ));
+                body.append(&g);
+            }
+            if s.driver_runs() {
+                let g = adw::PreferencesGroup::builder().title("Driver").build();
+                g.add(&value_row(
+                    "Name",
+                    &format!("{} {}", s.backend, s.backend_version),
+                ));
+                g.add(&value_row(
+                    "Interface",
+                    &format!("org.ruxone.Manager1 {}", s.interface_version),
+                ));
+                body.append(&g);
+            }
         }
-        if m.status.is_none()
+        if m.link != Link::Up
             && let Some((title, text)) = blocking(&m)
         {
             let g = adw::PreferencesGroup::builder()
@@ -3021,7 +3070,7 @@ impl Ui {
             app: concat!("ruxone-controllers ", env!("CARGO_PKG_VERSION")),
             created: &local_time("%Y-%m-%dT%H:%M:%S%:z"),
             driver: match (&m.link, &m.status) {
-                (Link::Up, Some(s)) => Ok(s),
+                (Link::Up | Link::NoController, Some(s)) => Ok(s),
                 (link, _) => Err(link.for_export()),
             },
             events: m
@@ -3601,7 +3650,7 @@ fn shows_setup(m: &Model) -> bool {
     // The service may start in the middle of an installation, and how it ended
     // is told here until it is closed. A controller that works comes first.
     let working = m.install.progress().is_some()
-        && (m.link == Link::NoService || !matches!(page, Page::Controller(_)));
+        && (m.link.is_without_driver() || !matches!(page, Page::Controller(_)));
     *page == Page::Setup || ((m.begun.stands_in(&m.link) || working) && !opened_advanced)
 }
 
@@ -3654,6 +3703,10 @@ fn blocking(m: &Model) -> Option<(String, String)> {
         return Some(problem);
     }
     let s = m.status.as_ref()?;
+    // It can be used, whatever the receiver does.
+    if !s.without_receiver.is_empty() {
+        return None;
+    }
     let Some(r) = s.receiver() else {
         return Some((
             "No receiver reported".into(),
@@ -3682,6 +3735,7 @@ fn toast_worthy(e: &Event) -> bool {
             | Event::ControllerRemoved { .. }
             | Event::ServiceStopped
             | Event::ServiceStarted { .. }
+            | Event::PadsStopped
     )
 }
 
@@ -4064,6 +4118,56 @@ mod tests {
         assert!(ui.toasted.borrow()[1].ends_with(" rumbles now"));
         assert!(log.called("Identify"));
         assert_eq!(log.refused(), []);
+        ui.window.close();
+    }
+
+    /// Without any driver service, then with one beside it.
+    fn on_a_cable(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let address = Some(bus.address.as_str());
+        let cable = ruxone_fake_service::cable();
+        let pads = FakeService::start_pads(address, cable, Behaviour::default()).unwrap();
+        let log = CallLog::start(&bus.address).unwrap();
+        let ui = Ui::open_for_test(app, &bus, 2);
+        rest(Duration::from_millis(300));
+        assert!(ui.says(wording::RECEIVER_NOT_NEEDED));
+        assert!(!ui.says("not running") && !ui.says("No receiver"));
+        assert!(!ui.button("Turn off").is_sensitive());
+        assert!(ui.button("Rename…").is_sensitive());
+        assert!(ui.says("it reconnects once"));
+        assert!(ui.row("Rumble strength").is_sensitive());
+        // The second one is only listed.
+        let second = {
+            let m = ui.model.borrow();
+            m.status.as_ref().unwrap().without_receiver[1].path.clone()
+        };
+        ui.open_page(Page::Controller(second.clone()));
+        assert!(!ui.row("Rumble strength").is_sensitive());
+        assert!(ui.says("cannot be tuned on a cable yet"));
+        // A driver comes and goes: the page stays.
+        let initial = scenario("two-pads").unwrap();
+        let driver = FakeService::start(address, initial, Behaviour::default()).unwrap();
+        let count = || {
+            let m = ui.model.borrow();
+            m.status.as_ref().map_or(0, |s| s.controllers().count())
+        };
+        turn("all four", || count() == 4);
+        assert_eq!(
+            *ui.model.borrow().selection.page(),
+            Page::Controller(second)
+        );
+        drop(driver);
+        turn("the driver to go", || count() == 2);
+        assert!(!ui.says("not running"));
+        ui.open_page(Page::Advanced);
+        assert!(ui.says("Without a receiver") && ui.says("xpad"));
+        // Nothing is left: what to do, for the cable first.
+        pads.update(|s| s.controllers.clear());
+        turn("nobody", || count() == 0);
+        ui.model.borrow_mut().selection.close();
+        ui.refresh();
+        assert!(ui.says("No controller connected"));
+        assert!(log.refused().is_empty(), "{:?}", log.refused());
         ui.window.close();
     }
 
@@ -5604,6 +5708,7 @@ mod tests {
         toasts_keep_up(&app);
         reduced_driver(&app);
         driver_without_features(&app);
+        on_a_cable(&app);
         driver_without_serials(&app);
         pairing_ends_with_its_service(&app);
         pairing_says_how_it_ended(&app);

@@ -33,6 +33,10 @@ pub fn text(d: &Diagnostics<'_>) -> String {
     let _ = writeln!(t, "created: {}", d.created);
     let _ = writeln!(t, "app: {}", d.app);
     match &d.driver {
+        Ok(s) if !s.driver_runs() => {
+            let _ = writeln!(t, "driver: not running");
+            without_receiver(&mut t, s);
+        }
         Ok(s) => {
             let products: Vec<String> = s
                 .supported_products
@@ -83,32 +87,10 @@ pub fn text(d: &Diagnostics<'_>) -> String {
                     },
                 );
                 for c in &r.controllers {
-                    let _ = writeln!(
-                        t,
-                        "  controller: {:?} {:04x}:{:04x} fw={} hw={} authenticated={} state={} slot={} connected={} named={} id_stable={} input_device={}",
-                        c.model,
-                        c.vendor_id,
-                        c.product_id,
-                        or_dash(c.firmware()),
-                        or_dash(&c.hardware_version),
-                        match c.authenticated {
-                            Some(true) => "yes",
-                            Some(false) => "no",
-                            None => "-",
-                        },
-                        c.state,
-                        c.slot,
-                        wording::duration_since(c.connected_since, wording::now_us()),
-                        if c.name.is_empty() { "no" } else { "yes" },
-                        c.id_stable,
-                        if c.input_device.is_empty() {
-                            "no"
-                        } else {
-                            "yes"
-                        },
-                    );
+                    controller(&mut t, c);
                 }
             }
+            without_receiver(&mut t, s);
         }
         Err(why) => {
             let _ = writeln!(t, "driver: not reachable ({why})");
@@ -119,6 +101,62 @@ pub fn text(d: &Diagnostics<'_>) -> String {
         let _ = writeln!(t, "  {time} {event}");
     }
     t
+}
+
+/// `ruxone-pads` and its controllers, if it runs.
+fn without_receiver(t: &mut String, s: &Status) {
+    let Some(p) = &s.pads else { return };
+    let _ = writeln!(
+        t,
+        "without a receiver: {} {}, interface {}, kernel {}",
+        p.backend,
+        p.backend_version,
+        p.interface_version,
+        kernel().as_deref().unwrap_or("-"),
+    );
+    for c in &s.without_receiver {
+        controller(t, c);
+        let _ = writeln!(
+            t,
+            "    connection={} driver={} features={}",
+            or_dash(&c.connection),
+            or_dash(&c.driver),
+            c.features.as_deref().unwrap_or_default().join(","),
+        );
+    }
+}
+
+/// The kernel's version: its own drivers have no other.
+fn kernel() -> Option<String> {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    Some(release.trim().to_owned())
+}
+
+fn controller(t: &mut String, c: &Controller) {
+    let _ = writeln!(
+        t,
+        "  controller: {:?} {:04x}:{:04x} fw={} hw={} authenticated={} state={} slot={} connected={} named={} id_stable={} input_device={}",
+        c.model,
+        c.vendor_id,
+        c.product_id,
+        or_dash(c.firmware()),
+        or_dash(&c.hardware_version),
+        match c.authenticated {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "-",
+        },
+        c.state,
+        c.slot,
+        wording::duration_since(c.connected_since, wording::now_us()),
+        if c.name.is_empty() { "no" } else { "yes" },
+        c.id_stable,
+        if c.input_device.is_empty() {
+            "no"
+        } else {
+            "yes"
+        },
+    );
 }
 
 fn or_dash(text: &str) -> &str {

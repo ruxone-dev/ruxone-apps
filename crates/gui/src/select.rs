@@ -80,13 +80,17 @@ impl Selection {
         }
         let controllers: Vec<&Controller> =
             status.map_or_else(Vec::new, |s| s.controllers().collect());
+        let is_shown = |c: &&&Controller| matches!(&self.page, Page::Controller(p) if *p == c.path);
+        // Several of one model can share an ID: the one shown stays then.
+        let same = controllers
+            .iter()
+            .find(is_shown)
+            .filter(|c| self.id.is_some() && stable_id(c) == self.id.as_deref());
         let chosen = controllers
             .iter()
             .find(|c| self.id.is_some() && stable_id(c) == self.id.as_deref());
-        let current = controllers
-            .iter()
-            .find(|c| matches!(&self.page, Page::Controller(p) if *p == c.path));
-        let Some(shown) = chosen.or(current).or(controllers.first()) else {
+        let current = controllers.iter().find(is_shown);
+        let Some(shown) = same.or(chosen).or(current).or(controllers.first()) else {
             self.page = Page::Advanced;
             return;
         };

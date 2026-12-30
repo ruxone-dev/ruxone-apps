@@ -29,8 +29,9 @@ pub struct Edits {
     wanted: HashMap<String, BTreeMap<Setting, TuneValue>>,
     /// What was sent of it and not reported yet.
     sent: HashMap<String, BTreeMap<Setting, TuneValue>>,
-    /// The service instance the changes are for (its unique bus name).
-    owner: String,
+    /// The service instance of each controller (its unique bus name), by
+    /// controller path.
+    owners: HashMap<String, String>,
     /// The profile each controller used at the last report, by path.
     profiles: HashMap<String, String>,
     /// Controllers with a `SetTuning` call running.
@@ -188,17 +189,21 @@ impl Edits {
             self.leaving.clear();
             return;
         };
-        // Another instance may use the same paths for other controllers.
-        if self.owner != status.owner {
-            self.owner = status.owner.clone();
-            self.wanted.clear();
-            self.sent.clear();
-            self.leaving.clear();
+        // Another instance may use the same paths for other controllers. The
+        // two services have paths of their own, and one goes on without the
+        // other.
+        for c in status.controllers() {
+            let before = self.owners.insert(c.path.clone(), c.owner.clone());
+            if before.is_some_and(|owner| owner != c.owner) {
+                self.forget(&c.path);
+                self.leaving.remove(&c.path);
+            }
         }
         let has = |p: &String| status.controller_by_path(p).is_some();
         self.wanted.retain(|p, _| has(p));
         self.sent.retain(|p, _| has(p));
         self.profiles.retain(|p, _| has(p));
+        self.owners.retain(|p, _| has(p));
         self.leaving.retain(|p, _| has(p));
         for c in status.controllers() {
             // The changes were for the profile used until now.
@@ -293,15 +298,31 @@ mod tests {
         let mut s = Status::default();
         s.receivers.push(Default::default());
         s.receivers[0].controllers.push(pad(&[]));
-        s.owner = ":1.1".into();
+        s.receivers[0].controllers[0].owner = ":1.1".into();
         e.reported(Some(&s));
         e.want(P, LeftInner, Percent(5));
         let running = e.next(P).unwrap();
         e.want(P, LeftOuter, Percent(80));
-        s.owner = ":1.2".into();
+        s.receivers[0].controllers[0].owner = ":1.2".into();
         e.reported(Some(&s));
         e.done(P, &running, false, Instant::now());
         assert!(e.next(P).is_none());
+    }
+
+    #[test]
+    fn changes_outlive_the_other_service() {
+        let mut e = Edits::default();
+        let mut s = Status {
+            without_receiver: vec![pad(&[])],
+            owner: ":1.1".into(),
+            ..Status::default()
+        };
+        s.without_receiver[0].owner = ":1.5".into();
+        e.reported(Some(&s));
+        e.want(P, LeftInner, Percent(5));
+        s.owner = ":1.2".into();
+        e.reported(Some(&s));
+        assert_eq!(e.next(P).unwrap(), [(LeftInner, Percent(5))]);
     }
 
     #[test]
