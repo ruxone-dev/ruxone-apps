@@ -319,7 +319,9 @@ impl Job<'_> {
 
         tell(Phase::Downloading);
         let mut change = Vec::new();
-        self.repair(driver, Phase::Repairing)?;
+        if self.repair(driver)? && module(driver).is_some() && !resumed {
+            return self.update_first(order);
+        }
         let removes: Vec<&str> = order.removes.iter().map(String::as_str).collect();
         if !removes.is_empty() {
             change.push("--action=remove");
@@ -372,6 +374,7 @@ impl Job<'_> {
             format!("{set}.gpgkey=file://{KEY_FILE}"),
             format!("{set}.gpgcheck=1"),
             format!("{set}.enabled=1"),
+            format!("{set}.skip_if_unavailable=0"),
         ];
         let mut args = before[1..].to_vec();
         args.push(DNF);
@@ -449,62 +452,63 @@ impl Job<'_> {
     }
 
     /// Install the packages of a change that was cut off once more, as their
-    /// files may be damaged though they count as installed.
-    fn repair(&self, driver: Driver, phase: Phase) -> Result<(), Failure> {
+    /// files may be damaged though they count as installed. True: the headers
+    /// of this kernel are damaged and no longer offered, so only an update of
+    /// the system helps.
+    fn repair(&self, driver: Driver) -> Result<bool, Failure> {
         let store = Store::new(self.machine.root());
         let noted = store.unsafe_packages();
         if noted.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let all = self.machine.run(RPM, &["-qa", "--qf", "%{NEVRA}\\n"]);
         if !all.ok {
             return Err(Reason::PackageManager);
         }
         let mut damaged: Vec<&str> = all.text.lines().map(str::trim).collect();
-        damaged.retain(|p| noted.iter().any(|n| n == p));
-        // The same versions, and where the source has only newer ones, those.
-        for action in ["--action=reinstall", "--action=upgrade"] {
-            if damaged.is_empty() {
-                break;
-            }
-            (self.tell)(driver, phase);
-            let from = format!("--from-repo={REPOSITORY}");
-            let (ours, others): (Vec<&str>, Vec<&str>) = damaged
-                .iter()
-                .partition(|p| name_of(p).is_some_and(|n| OURS.contains(&n)));
-            let by_name = action == "--action=upgrade";
-            let what = |p: &&str| if by_name { name_of(p).unwrap_or(p) } else { *p }.to_owned();
-            let ours: Vec<String> = ours.iter().map(what).collect();
-            let others: Vec<String> = others.iter().map(what).collect();
-            let mut change = vec!["--skip-unavailable"];
-            if !others.is_empty() {
-                change.push(action);
-                change.extend(others.iter().map(String::as_str));
-            }
-            if !ours.is_empty() {
-                change.extend([action, &from]);
-                change.extend(ours.iter().map(String::as_str));
-            }
+        damaged.retain(|p| noted.iter().any(|n| *n == p.replace("-0:", "-")));
+        if !damaged.is_empty() {
+            (self.tell)(driver, Phase::Repairing);
+            // Without `--from-repo`, which for installed packages is about
+            // where they came from; check_plan looks at the source.
+            let mut change = vec!["--skip-unavailable", "--action=reinstall"];
+            change.extend(&damaged);
             let plan = self.plan(&change)?;
             check_plan(&plan, &[])?;
             if !plan.is_empty() {
                 self.change(&change, &plan, &[])?;
             }
-            damaged.retain(|p| {
-                !plan
-                    .iter()
+            let done = |p: &&str| {
+                plan.iter()
                     .any(|q| q.comes() && Some(&*q.name) == name_of(p))
-            });
-            // A newer kernel does not come this way (Job::update_first).
-            if !by_name {
-                damaged.retain(|p| !p.starts_with("kernel-"));
-            }
+            };
+            damaged.retain(|p| !done(p));
         }
-        if !damaged.is_empty() {
-            eprintln!("ruxone-setup: not repaired: {}", damaged.join(" "));
-            return Err(Reason::PackageManager);
+        // Where the source has only a newer version, that one. What cannot be
+        // repaired must not stop every installation from now on: whether the
+        // module can be built shows soon enough.
+        let (kernel, others): (Vec<&str>, Vec<&str>) =
+            damaged.iter().partition(|p| p.starts_with("kernel-"));
+        if !others.is_empty() && !self.renew(&others) {
+            eprintln!("ruxone-setup: not repaired: {}", others.join(" "));
         }
-        store.note_packages(&[]).map_err(internal)
+        store.note_packages(&[]).map_err(internal)?;
+        Ok(kernel.iter().any(|p| p.starts_with("kernel-devel-")))
+    }
+
+    /// Upgrade these packages, without a new kernel ([`Job::update_first`]).
+    fn renew(&self, packages: &[&str]) -> bool {
+        let mut change = vec!["--skip-unavailable", "--action=upgrade"];
+        change.extend(packages.iter().filter_map(|p| name_of(p)));
+        let Ok(plan) = self.plan(&change) else {
+            return false;
+        };
+        let comes = |name: &str| plan.iter().any(|p| p.comes() && p.name == name);
+        let all = packages.iter().filter_map(|p| name_of(p)).all(comes);
+        check_plan(&plan, &[]).is_ok()
+            && !comes("kernel-core")
+            && (plan.is_empty() || self.change(&change, &plan, &[]).is_ok())
+            && all
     }
 
     /// Have all updates installed by the next start, whoever restarts the
@@ -753,8 +757,10 @@ impl Job<'_> {
         if self.is_from_source() {
             return Err(Reason::FromSource);
         }
-        // It can go without that, too; then the note stays for the next time.
-        let _ = self.repair(driver, Phase::Removing);
+        if !Store::new(self.machine.root()).unsafe_packages().is_empty() {
+            // Not what was asked for; the next installation does it.
+            eprintln!("ruxone-setup: an installation was cut off, packages may be damaged");
+        }
         let list = self.driver_packages(driver);
         let names: Vec<&str> = list.iter().map(String::as_str).collect();
         if !names.is_empty() {

@@ -26,6 +26,8 @@ struct Fake {
     damaged: Mutex<Vec<String>>,
     /// Versions that the source has no more.
     outdated: Vec<&'static str>,
+    /// Nor any newer ones.
+    gone: bool,
     /// Built, but something it needs is missing.
     no_load: bool,
     free: u64,
@@ -46,6 +48,7 @@ impl Fake {
             change_fails: false,
             damaged: Mutex::default(),
             outdated: Vec::new(),
+            gone: false,
             no_load: false,
             free: 9_000_000,
         };
@@ -101,10 +104,8 @@ impl Fake {
 
     /// A new version has no version in what is asked for.
     fn offered(&self, package: &str) -> bool {
-        !self
-            .outdated
-            .iter()
-            .any(|o| package.starts_with(&format!("{o}-0")))
+        let old = |o: &&str| package.starts_with(&format!("{o}-0")) || (self.gone && package == *o);
+        !self.outdated.iter().any(old)
     }
 
     fn ran(&self, part: &str) -> bool {
@@ -145,6 +146,9 @@ impl Fake {
     /// The change that dnf was given: what goes and what comes.
     fn dnf(&self, args: &[&str]) -> (Vec<String>, Vec<String>) {
         let (mut goes, mut comes, mut install) = (Vec::new(), Vec::new(), false);
+        // For these, it is about where the installed package came from.
+        let again = args.contains(&"--action=reinstall") || args.contains(&"--action=upgrade");
+        assert!(!again || !args.iter().any(|a| a.starts_with("--from-repo")));
         let from = args.iter().position(|a| *a == "do").unwrap();
         // As dnf 5.4.6 has it.
         let own = |a: &&str| *a == "--downloadonly" || a.starts_with("--store=");
@@ -469,6 +473,21 @@ fn packages_damaged_by_a_power_cut_are_installed_again() {
     assert_eq!(f.install(&f.order(Driver::Ruxone)).phase, Phase::PlugIn);
     assert!(f.ran("--action=upgrade make") && f.damaged.lock().unwrap().is_empty());
 
+    // What nobody offers any more does not stop everything for ever.
+    let mut f = cut_off("power-gone");
+    f.outdated = vec!["make"];
+    f.gone = true;
+    f.damaged.lock().unwrap().retain(|d| d != "make");
+    assert_eq!(f.install(&f.order(Driver::Ruxone)).phase, Phase::PlugIn);
+    assert!(Store::new(&f.root).unsafe_packages().is_empty());
+
+    // The headers of this kernel are gone from the source: a new kernel.
+    let mut f = cut_off("power-kernel");
+    f.outdated = vec!["kernel-devel"];
+    let end = f.install(&f.order(Driver::Ruxone));
+    assert_eq!(end.phase, Phase::RestartToUpdate);
+    assert!(!f.ran("--action=upgrade kernel-devel"));
+
     // Not without the network, and it is not forgotten.
     let mut f = cut_off("power-net");
     f.no_network = true;
@@ -476,9 +495,11 @@ fn packages_damaged_by_a_power_cut_are_installed_again() {
     assert_eq!(end.reason, Some(Reason::PackageManager));
     assert_eq!(end.driver, Some(Driver::Ruxone), "nor another driver");
     assert_eq!(Store::new(&f.root).unsafe_packages().len(), 5);
-    // A removal goes on, and leaves the note.
+    // A removal removes, nothing else, and leaves the note.
+    f.ran.lock().unwrap().clear();
     let end = f.job(&|_, _| {}).remove(Driver::Ruxone);
     assert_eq!(end.phase, Phase::Removed);
+    assert!(!f.ran("--action=reinstall") && !f.ran("--action=upgrade"));
     assert_eq!(Store::new(&f.root).unsafe_packages().len(), 5);
 }
 
