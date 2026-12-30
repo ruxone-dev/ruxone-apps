@@ -319,8 +319,17 @@ impl Job<'_> {
 
         tell(Phase::Downloading);
         let mut change = Vec::new();
-        if self.repair(driver)? && module(driver).is_some() && !resumed {
-            return self.update_first(order);
+        if self.repair(driver)? {
+            let end = if module(driver).is_some() && !resumed {
+                Some(self.update_first(order)?)
+            } else {
+                None
+            };
+            let store = Store::new(self.machine.root());
+            store.note_packages(&[]).map_err(internal)?;
+            if let Some(end) = end {
+                return Ok(end);
+            }
         }
         let removes: Vec<&str> = order.removes.iter().map(String::as_str).collect();
         if !removes.is_empty() {
@@ -454,7 +463,7 @@ impl Job<'_> {
     /// Install the packages of a change that was cut off once more, as their
     /// files may be damaged though they count as installed. True: the headers
     /// of this kernel are damaged and no longer offered, so only an update of
-    /// the system helps.
+    /// the system helps; they stay noted.
     fn repair(&self, driver: Driver) -> Result<bool, Failure> {
         let store = Store::new(self.machine.root());
         let noted = store.unsafe_packages();
@@ -469,10 +478,19 @@ impl Job<'_> {
         damaged.retain(|p| noted.iter().any(|n| *n == p.replace("-0:", "-")));
         if !damaged.is_empty() {
             (self.tell)(driver, Phase::Repairing);
-            // Without `--from-repo`, which for installed packages is about
-            // where they came from; check_plan looks at the source.
-            let mut change = vec!["--skip-unavailable", "--action=reinstall"];
-            change.extend(&damaged);
+            let from = format!("--from-repo={REPOSITORY}");
+            let (ours, others): (Vec<&str>, Vec<&str>) = damaged
+                .iter()
+                .partition(|p| name_of(p).is_some_and(|n| OURS.contains(&n)));
+            let mut change = vec!["--skip-unavailable"];
+            if !others.is_empty() {
+                change.push("--action=reinstall");
+                change.extend(&others);
+            }
+            if !ours.is_empty() {
+                change.extend(["--action=reinstall", &from]);
+                change.extend(&ours);
+            }
             let plan = self.plan(&change)?;
             check_plan(&plan, &[])?;
             if !plan.is_empty() {
@@ -492,8 +510,13 @@ impl Job<'_> {
         if !others.is_empty() && !self.renew(&others) {
             eprintln!("ruxone-setup: not repaired: {}", others.join(" "));
         }
-        store.note_packages(&[]).map_err(internal)?;
-        Ok(kernel.iter().any(|p| p.starts_with("kernel-devel-")))
+        let mut headers: Vec<String> = kernel.iter().map(|p| (*p).to_owned()).collect();
+        headers.retain(|p| p.starts_with("kernel-devel-"));
+        if !headers.is_empty() {
+            eprintln!("ruxone-setup: damaged: {}", headers.join(" "));
+        }
+        store.note_packages(&headers).map_err(internal)?;
+        Ok(!headers.is_empty())
     }
 
     /// Upgrade these packages, without a new kernel ([`Job::update_first`]).

@@ -146,9 +146,6 @@ impl Fake {
     /// The change that dnf was given: what goes and what comes.
     fn dnf(&self, args: &[&str]) -> (Vec<String>, Vec<String>) {
         let (mut goes, mut comes, mut install) = (Vec::new(), Vec::new(), false);
-        // For these, it is about where the installed package came from.
-        let again = args.contains(&"--action=reinstall") || args.contains(&"--action=upgrade");
-        assert!(!again || !args.iter().any(|a| a.starts_with("--from-repo")));
         let from = args.iter().position(|a| *a == "do").unwrap();
         // As dnf 5.4.6 has it.
         let own = |a: &&str| *a == "--downloadonly" || a.starts_with("--store=");
@@ -484,8 +481,13 @@ fn packages_damaged_by_a_power_cut_are_installed_again() {
     // The headers of this kernel are gone from the source: a new kernel.
     let mut f = cut_off("power-kernel");
     f.outdated = vec!["kernel-devel"];
+    f.file(UPDATE_STATE, "status = \"download-complete\"\n");
     let end = f.install(&f.order(Driver::Ruxone));
-    assert_eq!(end.phase, Phase::RestartToUpdate);
+    assert_eq!(end.reason, Some(Reason::UpdatesWait));
+    fs::remove_file(f.root.join(UPDATE_STATE)).unwrap();
+    let end = f.install(&f.order(Driver::Ruxone));
+    assert_eq!(end.phase, Phase::RestartToUpdate, "not forgotten");
+    assert!(Store::new(&f.root).unsafe_packages().is_empty());
     assert!(!f.ran("--action=upgrade kernel-devel"));
 
     // Not without the network, and it is not forgotten.
