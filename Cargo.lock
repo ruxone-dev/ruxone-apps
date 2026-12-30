@@ -2088,6 +2088,18 @@ name = "ruxone-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "ruxone-setup"
+version = "0.1.1"
+dependencies = [
+ "blocking",
+ "ruxone-client",
+ "ruxone-fake-service",
+ "serde_json",
+ "signal-hook",
+ "zbus",
+]
+
+[[package]]
 name = "ruxone-tui"
 version = "0.1.1"
 dependencies = [

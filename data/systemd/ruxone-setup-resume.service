@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Goes on with an installation that needed the system's updates first. The
+# helper wrote that file after the administrator agreed to all of it.
+[Unit]
+Description=Finish installing a driver for the Xbox Wireless Adapter
+ConditionPathExists=/var/lib/ruxone-setup/resume
+ConditionPathExists=!/system-update
+Wants=network-online.target
+After=network-online.target dkms.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/busctl --quiet call org.ruxone.Setup1 /org/ruxone/Setup1 org.ruxone.Setup1 Resume
+
+[Install]
+WantedBy=multi-user.target

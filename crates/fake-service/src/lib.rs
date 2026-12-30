@@ -9,6 +9,7 @@
 
 mod calls;
 mod fixed;
+mod installer;
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
@@ -32,6 +33,7 @@ use zbus::blocking::connection::Builder;
 
 pub use calls::{Call, CallLog};
 pub use fixed::{FixedService, Versions};
+pub use installer::FakeInstaller;
 /// What [`FakeService::commands`] lists, and what [`Sticks::At`] shows.
 pub use ruxone_ipc::{Command, RawSticks};
 

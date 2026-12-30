@@ -94,10 +94,9 @@ impl Asked {
     }
 }
 
-/// The question, with a link to the terms. The box can be ticked only once
-/// that link was opened. `answered` gets whether the box is ticked
-/// for a download, `None` for "Not now" and for closing the dialog.
-pub fn dialog(answered: impl Fn(Option<bool>) + 'static) -> adw::AlertDialog {
+/// The link to Microsoft's terms, and the box to accept them, which can be
+/// ticked only once that link was opened.
+pub fn terms() -> (gtk::Box, gtk::CheckButton) {
     let accept = gtk::CheckButton::builder()
         .child(
             &gtk::Label::builder()
@@ -120,6 +119,13 @@ pub fn dialog(answered: impl Fn(Option<bool>) + 'static) -> adw::AlertDialog {
     let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
     extra.append(&terms);
     extra.append(&accept);
+    (extra, accept)
+}
+
+/// The question, with a link to the terms. `answered` gets whether the box
+/// is ticked for a download, `None` for "Not now" and for closing the dialog.
+pub fn dialog(answered: impl Fn(Option<bool>) + 'static) -> adw::AlertDialog {
+    let (extra, accept) = terms();
     let dialog = adw::AlertDialog::builder()
         .heading("Download the receiver's firmware?")
         .body(wording::FIRMWARE_QUESTION)

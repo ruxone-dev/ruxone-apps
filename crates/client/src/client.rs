@@ -88,6 +88,11 @@ impl Client {
         }
     }
 
+    /// The bus, for [`crate::installer`].
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     /// Let polkit ask for a password (when an agent is running) instead of
     /// failing: for apps started by a person, not for scripts.
     pub fn set_interactive(&mut self, interactive: bool) {
@@ -460,10 +465,6 @@ impl Client {
                 ..self.clone()
             },
         })
-    }
-
-    pub(crate) fn connection(&self) -> &Connection {
-        &self.conn
     }
 
     /// Close the connection if it is this client's own.

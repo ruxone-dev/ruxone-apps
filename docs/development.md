@@ -84,6 +84,20 @@ The steps that the page began with stay until the service answers (`Begun`): the
 
 On 2026-12-30 the page ran as an ordinary user in virtual machines with the kernels of Arch, Debian testing, Fedora 45, Ubuntu 26.04 and 26.10 and openSUSE Tumbleweed, without a driver and without a receiver, and on Fedora also with Secure Boot on. Each recommended the driver that ruxone.org names for it, or ruxone-us with Secure Boot. Other states, such as a receiver, an installed driver or two of them, were tested with recorded files only.
 
+### The install button
+
+On Fedora 44 and 45 the setup page can install, change and remove a driver. The app has no rights: it calls `org.ruxone.Setup1` on the system bus, and the bus starts `ruxone-setup` as root, from the package of the same name.
+
+- **What a caller can say:** one of three driver names, whether Microsoft's terms and the end of a Wi-Fi adapter were accepted, and the packages that the summary said would go. The helper resolves everything again as root and changes nothing if that list differs. polkit asks for the administrator password each time, and only the active user of the computer can ask.
+- **Packages** come from the project's COPR only (`REPOSITORY` in `job.rs`), whose key is in the package (`data/setup/copr.gpg`). Every change is first downloaded, then resolved and checked, then made by `dnf` with its signature check, both from the cache only, so that nothing can change in between. The address, the key and the check are given on dnf's command line as well, whatever its files say. `--allowerasing` is never used, and unused packages stay.
+- **There is no way back in the middle.** Each step can run again, so "Try again" starts from the top. A power cut can leave packages that RPM counts as installed while their files are empty, so the helper notes what a change brings before it begins (`/var/lib/ruxone-setup/changing`). If the change was cut off, those packages are installed once more before anything else. If a module cannot be built, ruxone-us is installed in its place.
+- **A new kernel** would come alone on a system that is not up to date, and may not start. Then all updates are installed first, in Fedora's offline update at the next restart, whoever restarts, and `ruxone-setup-resume.service` goes on afterwards. Updates that somebody else prepared are left alone.
+- **Firmware** is downloaded by `ruxone-firmware@.service` of the driver package, only after the person accepted the terms in the summary. Never pass a yes that no person gave, in tests neither.
+- **Words, not text:** the apps get phases and reasons from a fixed list (`crates/client/src/installer.rs`). What the programs print is in the journal: `journalctl -u ruxone-setup`.
+- **Removing a driver** leaves `ruxone-firmware` installed, as the firmware files would go with it.
+
+The tests use a made-up system (`job_tests.rs`), a private bus (`service_tests.rs`) and, for the window, `FakeInstaller`. `make build-setup` and `make install-setup` are for the Fedora package; `make install` leaves the helper out.
+
 ## Checks
 
 ```sh

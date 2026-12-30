@@ -20,6 +20,7 @@ use ruxone_client::edits::{Changes, Edits};
 use ruxone_client::follow::{Update, follow};
 use ruxone_client::guide::GuideLights;
 use ruxone_client::input::InputTest;
+use ruxone_client::installer::{self, InstallError, Phase, Preview, Progress};
 use ruxone_client::pairing;
 use ruxone_client::pose::Pose;
 use ruxone_client::setup::{self, Begun, Facts};
@@ -33,6 +34,7 @@ use ruxone_client::{
 use crate::deadzone::{self, Measuring};
 use crate::drawing;
 use crate::firmware::{self, Asked, Work};
+use crate::install::{self, Agreed};
 use crate::select::{Page, Selection};
 
 /// Collapse to one pane below this width.
@@ -105,6 +107,13 @@ enum Msg {
     Firmware(String, Result<(), ClientError>),
     /// What is installed was read again.
     Facts(Box<Facts>),
+    /// Whether the root helper is there.
+    Helper(bool),
+    Progress(Result<Progress, InstallError>),
+    /// What an installation of this driver would do.
+    Preview(setup::Driver, Result<Preview, InstallError>),
+    /// The helper began, or did not: a call of a button ended.
+    Begun(Result<(), InstallError>),
 }
 
 /// One event log line. `redacted` leaves out names the user gave (for the
@@ -119,6 +128,7 @@ struct Model {
     /// What is installed on this computer.
     facts: Facts,
     begun: Begun,
+    install: install::Work,
     status: Option<Status>,
     link: Link,
     selection: Selection,
@@ -306,6 +316,9 @@ pub struct Ui {
     /// Controllers with a Guide light still being chosen, like
     /// `tune_holding` (see [`Ui::guide_light_rows`]).
     guide_holding: RefCell<HashMap<String, u32>>,
+    /// The last summary before an installation.
+    #[cfg(test)]
+    install_dialog: RefCell<Option<adw::AlertDialog>>,
     /// Every toast shown.
     #[cfg(test)]
     toasted: RefCell<Vec<String>>,
@@ -516,6 +529,7 @@ impl Ui {
             model: RefCell::new(Model {
                 facts: Facts::read(&root),
                 begun: Begun::default(),
+                install: install::Work::default(),
                 status: None,
                 link: Link::Starting,
                 selection: Selection::default(),
@@ -552,6 +566,8 @@ impl Ui {
             remap_open: Cell::new(false),
             result: RefCell::new(None),
             guide_holding: RefCell::default(),
+            #[cfg(test)]
+            install_dialog: RefCell::new(None),
             #[cfg(test)]
             toasted: RefCell::new(Vec::new()),
         }
@@ -651,6 +667,24 @@ impl Ui {
                     self.run_after_settings();
                 }
                 Msg::Firmware(receiver, result) => self.firmware_done(&receiver, result),
+                Msg::Helper(there) => {
+                    self.model.borrow_mut().install.available = Some(there);
+                    self.model.borrow_mut().shown = None;
+                    if there {
+                        self.ask_progress();
+                    }
+                }
+                Msg::Progress(answer) => self.install_progress(answer),
+                Msg::Preview(driver, seen) => self.install_preview(driver, seen),
+                Msg::Begun(answer) => {
+                    let m = &mut *self.model.borrow_mut();
+                    m.install.calling = false;
+                    m.shown = None;
+                    match answer {
+                        Ok(()) => self.ask_progress(),
+                        Err(e) => self.toast_result(&e.to_string(), false),
+                    }
+                }
                 Msg::Facts(facts) => {
                     let m = &mut *self.model.borrow_mut();
                     m.facts = *facts;
@@ -678,6 +712,7 @@ impl Ui {
         self.update_measuring();
         self.update_firmware();
         self.update_facts();
+        self.update_install();
         self.finish_closing();
     }
 
@@ -799,6 +834,170 @@ impl Ui {
         let root = self.root.clone();
         let read = self.start_call(move |_| Msg::Facts(Box::new(Facts::read(&root))));
         self.facts_at.set((!read).then(Instant::now));
+    }
+
+    /// Follow the root helper: once at the start, then while it works.
+    fn update_install(&self) {
+        let (due, known) = {
+            let m = self.model.borrow();
+            let used = m.facts.has_installer() && !m.install.calling;
+            (used && m.install.due(), m.install.available.is_some())
+        };
+        if !due {
+            return;
+        }
+        if known {
+            self.ask_progress();
+            return;
+        }
+        // Until the answer.
+        self.model.borrow_mut().install.available = Some(false);
+        self.start_call(|cl| Msg::Helper(installer::available(cl.connection())));
+    }
+
+    fn ask_progress(&self) {
+        if let Ok(mut m) = self.model.try_borrow_mut() {
+            m.install.asked();
+        }
+        self.start_call(|cl| Msg::Progress(installer::progress(cl.connection())));
+    }
+
+    fn install_progress(&self, answer: Result<Progress, InstallError>) {
+        let told;
+        {
+            let m = &mut *self.model.borrow_mut();
+            // It ends when it is not needed; a call starts it again.
+            let Ok(progress) = answer else { return };
+            if m.install.progress() == Some(&progress) {
+                return;
+            }
+            let ran = m.install.follows();
+            told = m.install.told(progress);
+            if ran && !m.install.follows() {
+                // The steps by hand are done, or others count now.
+                m.begun = Begun::default();
+                m.facts = Facts::read(&self.root);
+            }
+            m.shown = None;
+        }
+        if let Some(text) = told {
+            self.toast_result(&text, true);
+        }
+    }
+
+    /// A button of the setup page that has the helper do something.
+    fn helper_button(
+        self: &Rc<Self>,
+        label: &str,
+        name: &str,
+        call: impl Fn(&Client) -> Msg + Clone + Send + 'static,
+    ) -> gtk::Button {
+        let button = named(gtk::Button::with_label(label), name);
+        button.set_valign(gtk::Align::Center);
+        button.set_sensitive(self.model.borrow().install.free());
+        let me = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            let Some(ui) = me.upgrade() else { return };
+            if !ui.model.borrow().install.free() || !ui.start_call(call.clone()) {
+                return;
+            }
+            let m = &mut *ui.model.borrow_mut();
+            m.install.calling = true;
+            m.shown = None;
+        });
+        button
+    }
+
+    fn install_button(self: &Rc<Self>, driver: setup::Driver, label: &str) -> gtk::Button {
+        let name = format!("install-{}", driver.name());
+        self.helper_button(label, &name, move |cl| {
+            Msg::Preview(driver, installer::preview(cl.connection(), driver))
+        })
+    }
+
+    fn install_preview(
+        self: &Rc<Self>,
+        driver: setup::Driver,
+        seen: Result<Preview, InstallError>,
+    ) {
+        {
+            let m = &mut *self.model.borrow_mut();
+            m.install.calling = false;
+            m.shown = None;
+        }
+        let seen = match seen.map(|s| s.refused.map_or(Ok(s), Err)) {
+            Ok(Ok(seen)) => seen,
+            Ok(Err(reason)) => return self.toast_result(reason.text(), false),
+            Err(e) => return self.toast_result(&e.to_string(), false),
+        };
+        let me = Rc::downgrade(self);
+        let removes = seen.removes.clone();
+        let dialog = install::dialog(driver, &seen, move |agreed: Agreed| {
+            let Some(ui) = me.upgrade() else { return };
+            let removes = removes.clone();
+            let started = ui.start_call(move |cl| {
+                let conn = cl.connection();
+                let Agreed { terms, wifi } = agreed;
+                Msg::Begun(installer::install(conn, driver, terms, wifi, &removes))
+            });
+            let m = &mut *ui.model.borrow_mut();
+            m.install.calling = started;
+            m.shown = None;
+        });
+        dialog.present(Some(&self.window));
+        #[cfg(test)]
+        self.install_dialog.replace(Some(dialog));
+    }
+
+    /// How far the helper is, or what is left for the person.
+    fn install_group(self: &Rc<Self>) -> Option<adw::PreferencesGroup> {
+        let m = self.model.borrow();
+        let p = m.install.progress()?.clone();
+        let running = m.install.running();
+        drop(m);
+        let driver = p.driver.map_or("The driver", setup::Driver::name);
+        let title = match p.phase {
+            Phase::Removing => format!("Removing {driver}"),
+            Phase::Failed => format!("{driver}: not finished"),
+            Phase::RemoveFailed => format!("{driver}: not removed"),
+            _ if running || p.phase == Phase::Continuing => format!("Installing {driver}"),
+            _ => driver.to_owned(),
+        };
+        let g = adw::PreferencesGroup::builder().title(title).build();
+        let row = text_row(p.text(), "");
+        row.set_widget_name("rx-install-progress");
+        row.set_title_lines(0);
+        if running {
+            row.set_subtitle("You can close this window. The work goes on.");
+            let spinner = gtk::Spinner::builder().spinning(true).build();
+            row.add_prefix(&spinner);
+        } else {
+            if p.phase.wants_restart() {
+                let restart = self.helper_button("Restart", "install-restart", |cl| {
+                    Msg::Begun(installer::restart(cl.connection()))
+                });
+                restart.add_css_class("suggested-action");
+                row.add_suffix(&restart);
+            }
+            if let Some(driver) = p.driver
+                && matches!(p.phase, Phase::Failed | Phase::TermsNeeded)
+            {
+                row.add_suffix(&self.install_button(driver, "Try again"));
+            }
+            let close = named(gtk::Button::with_label("Close"), "install-close");
+            close.set_valign(gtk::Align::Center);
+            let me = Rc::downgrade(self);
+            close.connect_clicked(move |_| {
+                if let Some(ui) = me.upgrade() {
+                    let m = &mut *ui.model.borrow_mut();
+                    m.install.dismiss();
+                    m.shown = None;
+                }
+            });
+            row.add_suffix(&close);
+        }
+        g.add(&row);
+        Some(g)
     }
 
     fn selected(&self) -> Option<Controller> {
@@ -1173,7 +1372,21 @@ impl Ui {
         if !advice.links.is_empty() {
             first.add(&links(&advice.links));
         }
+        let helper = self.model.borrow().install.available == Some(true) && facts.has_installer();
+        if let Some(progress) = self.install_group() {
+            body.append(&progress);
+        }
         body.append(&first);
+        if let Some((driver, label)) = facts.offer().filter(|_| helper) {
+            let button = self.install_button(driver, label);
+            button.add_css_class("suggested-action");
+            button.add_css_class("pill");
+            button.set_halign(gtk::Align::Center);
+            body.append(&button);
+            if !advice.steps.is_empty() {
+                body.append(&dim("Or do it by hand:"));
+            }
+        }
         for (at, step) in advice.steps.iter().enumerate() {
             let g = group(&format!("{}. {}", at + 1, step.title), &step.text);
             if !step.links.is_empty() {
@@ -1191,7 +1404,18 @@ impl Ui {
         body.append(&g);
         let g = group("Installed drivers", "");
         for (name, what, state) in facts.drivers() {
-            g.add(&text_row(&format!("{name}: {state}"), what));
+            let row = text_row(&format!("{name}: {state}"), what);
+            if let Some(driver) = setup::Driver::parse(name).filter(|_| helper) {
+                if facts.has(driver) {
+                    let name = format!("remove-{name}");
+                    row.add_suffix(&self.helper_button("Remove", &name, move |cl| {
+                        Msg::Begun(installer::remove(cl.connection(), driver))
+                    }));
+                } else if facts.refuses(driver).is_none() {
+                    row.add_suffix(&self.install_button(driver, "Install"));
+                }
+            }
+            g.add(&row);
         }
         body.append(&g);
         let g = group("Other ways to connect a controller", "");
@@ -3374,7 +3598,11 @@ impl Ui {
 fn shows_setup(m: &Model) -> bool {
     let page = m.selection.page();
     let opened_advanced = *page == Page::Advanced && m.selection.advanced_opened();
-    *page == Page::Setup || (m.begun.stands_in(&m.link) && !opened_advanced)
+    // The service may start in the middle of an installation, and how it ended
+    // is told here until it is closed. A controller that works comes first.
+    let working = m.install.progress().is_some()
+        && (m.link == Link::NoService || !matches!(page, Page::Controller(_)));
+    *page == Page::Setup || ((m.begun.stands_in(&m.link) || working) && !opened_advanced)
 }
 
 /// Text as markup, with what stands in backticks as code.
@@ -3660,8 +3888,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use ruxone_client::{PreviewState, ReceiverState};
     use ruxone_fake_service::{
-        Behaviour, CallLog, FakeService, FixedService, Installer, Kernel, Sticks, TestBus,
-        Versions, scenario,
+        Behaviour, CallLog, FakeInstaller, FakeService, FixedService, Installer, Kernel, Sticks,
+        TestBus, Versions, scenario,
     };
 
     use super::*;
@@ -5252,6 +5480,103 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The button, against a helper that only says what it is told.
+    fn one_button_installs(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let root = std::env::temp_dir().join(format!("ruxone-gui-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["etc", "usr/bin", "sys/firmware", "proc/sys/kernel"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let os = "ID=fedora\nVERSION_ID=45\nPRETTY_NAME=\"Fedora 45\"\n";
+        std::fs::write(root.join("etc/os-release"), os).unwrap();
+        std::fs::write(root.join("proc/sys/kernel/osrelease"), "7.3.10\n").unwrap();
+        let helper = FakeInstaller::start(&bus.address).unwrap();
+        helper.script().preview = (vec!["xone".into()], true, false, String::new());
+        let open = || {
+            let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+            Ui::open(app, client, asked(true), None, root.clone())
+        };
+        let ui = open();
+        let has = |ui: &Ui, name: &str| {
+            let name = format!("rx-{name}");
+            ui.widgets().into_iter().find(|w| w.widget_name() == name)
+        };
+        turn("the button", || has(&ui, "install-ruxone").is_some());
+        assert!(ui.says("Or do it by hand"));
+        let press = |ui: &Ui, name: &str| {
+            has(ui, name)
+                .and_downcast::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+        };
+        press(&ui, "install-ruxone");
+        turn("the summary", || ui.install_dialog.borrow().is_some());
+        let dialog = ui.install_dialog.take().unwrap();
+        assert!(dialog.body().contains("adapter: xone."));
+        // Not before the terms are accepted, which nobody does for them.
+        assert!(!dialog.is_response_enabled("install"));
+        let extra = dialog.extra_child().unwrap();
+        let mut inside = Vec::new();
+        all(&extra, &mut inside);
+        let accept = inside
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::CheckButton>().ok())
+            .unwrap();
+        assert!(!accept.is_active() && !accept.is_sensitive());
+        accept.set_active(true);
+        assert!(dialog.is_response_enabled("install"));
+        dialog.emit_by_name::<()>("response", &[&"install"]);
+        turn("the call", || !helper.script().calls.is_empty());
+        assert_eq!(helper.script().calls, ["install ruxone true false xone"]);
+        turn("the work", || ui.says(Phase::Checking.text()));
+        helper.at("installing", "ruxone", "");
+        turn("the next step", || {
+            ui.says("Installing ruxone") && ui.says(Phase::Installing.text())
+        });
+        assert!(!has(&ui, "install-ruxone").unwrap().is_sensitive());
+        // It goes on without the window, and a new one finds it.
+        ui.window.close();
+        let ui = open();
+        turn("the work again", || ui.says(Phase::Installing.text()));
+        helper.at("failed", "ruxone", "transaction");
+        turn("the failure", || ui.says("ruxone: not finished"));
+        press(&ui, "install-close");
+        turn("it to go", || !ui.says("not finished"));
+        ui.window.close();
+        // A removal that failed is not tried again by an installation.
+        helper.at("remove-failed", "ruxone", "transaction");
+        let ui = open();
+        turn("the failure", || ui.says("ruxone: not removed"));
+        assert!(!ui.widgets().iter().any(|w| {
+            let b = w.downcast_ref::<gtk::Button>();
+            b.and_then(|b| b.label()).is_some_and(|l| l == "Try again")
+        }));
+        ui.window.close();
+        // Updates first: any restart installs them.
+        helper.at("restart-to-update", "ruxone", "");
+        let ui = open();
+        turn("the restart", || ui.says("installs the updates"));
+        assert!(has(&ui, "install-restart").is_some() && has(&ui, "install-close").is_some());
+        ui.window.close();
+        // After it, the app follows without being asked.
+        helper.at("continuing", "ruxone", "");
+        let ui = open();
+        turn("the wait", || ui.says("goes on in a moment"));
+        // Done while the app is open: said once, and today's page is back.
+        helper.at("starting", "ruxone", "");
+        turn("the last step", || ui.says(Phase::Starting.text()));
+        std::fs::write(root.join("usr/bin/ruxoned"), "").unwrap();
+        helper.at("plug-in", "ruxone", "");
+        turn("today's page", || ui.says("The driver runs only while"));
+        assert_eq!(
+            *ui.toasted.borrow().last().unwrap(),
+            format!("ruxone: {}", Phase::PlugIn.text())
+        );
+        ui.window.close();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// One test: GTK belongs to the thread that started it.
     #[test]
     fn the_window_follows_the_feature_list() {
@@ -5286,6 +5611,7 @@ mod tests {
         profiles_are_managed(&app);
         busy_receiver_shows_the_command(&app);
         setup_opens_without_a_driver(&app);
+        one_button_installs(&app);
         older_service(&app);
         versions_are_shown(&app);
         deadzones_are_measured(&app);

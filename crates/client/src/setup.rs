@@ -10,10 +10,12 @@
 use std::fs;
 use std::path::Path;
 
+use crate::installer::Reason;
+
 /// Receivers the drivers know, all of Microsoft (`045e`).
-const RECEIVERS: [&str; 4] = ["02e6", "02fe", "02f9", "091e"];
+pub const RECEIVERS: [&str; 4] = ["02e6", "02fe", "02f9", "091e"];
 /// Those that Linux's Wi-Fi driver `mt76x2u` takes.
-const WIFI_TAKES: [&str; 2] = ["02e6", "02fe"];
+pub const WIFI_TAKES: [&str; 2] = ["02e6", "02fe"];
 
 const TERMS: Link = Link {
     label: "Microsoft Terms of Use",
@@ -208,6 +210,9 @@ pub struct Facts {
     no_rust: bool,
     /// The certificate of kernel modules is where Ubuntu keeps it.
     shim_certificate: bool,
+    /// There is no firmware file for a receiver that is plugged in, or none
+    /// at all.
+    no_firmware: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -364,6 +369,7 @@ impl Facts {
             kernel,
             arch: std::env::consts::ARCH,
             secure_boot: secure_boot(root),
+            no_firmware: no_firmware(root, &receivers(root)),
             receivers: receivers(root),
             ruxone: module("ruxone", "ruxone"),
             ruxone_c: module("ruxone_c", "ruxone-c"),
@@ -511,6 +517,12 @@ impl Facts {
             &self.name
         };
         match (self.module_for(), self.secure_boot) {
+            (Some(_), None) => (
+                Driver::RuxoneUs,
+                "It cannot be seen here whether Secure Boot is on, which would keep a kernel \
+                 module from loading. ruxone-us is no kernel module, so it works either way."
+                    .into(),
+            ),
             (Some(_), Some(true)) => (
                 Driver::RuxoneUs,
                 "Secure Boot is on. It keeps a kernel module that was built on this computer from \
@@ -543,7 +555,7 @@ impl Facts {
     }
 
     /// Whether `driver` has a receiver now.
-    fn has_adapter(&self, driver: Driver) -> bool {
+    pub fn has_adapter(&self, driver: Driver) -> bool {
         let name = match driver {
             Driver::Ruxone => "ruxone",
             Driver::RuxoneC => "ruxone_c",
@@ -623,6 +635,73 @@ impl Facts {
             return self.module_advice(driver, module);
         }
         self.new_driver()
+    }
+
+    /// Whether `ruxone-setup` can install drivers on this system.
+    pub fn has_installer(&self) -> bool {
+        self.system() == System::Fedora
+    }
+
+    /// The driver that fits a computer without one.
+    pub fn recommended(&self) -> Driver {
+        self.choice().0
+    }
+
+    /// Why `driver` cannot work here. ruxone-setup asks this as root, too.
+    pub fn refuses(&self, driver: Driver) -> Option<Reason> {
+        if !self.has_installer() {
+            Some(Reason::System)
+        } else if !self.supports_kernel(driver) {
+            Some(Reason::Kernel)
+        } else if driver != Driver::RuxoneUs && self.secure_boot != Some(false) {
+            Some(Reason::SecureBoot)
+        } else if self.off_file(driver).is_some() {
+            Some(Reason::SwitchedOff)
+        } else {
+            None
+        }
+    }
+
+    /// Whether something of `driver` is installed.
+    pub fn has(&self, driver: Driver) -> bool {
+        match driver {
+            Driver::Ruxone => self.ruxone != Module::Missing,
+            Driver::RuxoneC => self.ruxone_c != Module::Missing,
+            Driver::RuxoneUs => self.ruxone_us != Service::Missing,
+        }
+    }
+
+    /// What one button would do here: install the driver that fits, or
+    /// finish what is half there. `None` when nothing is missing.
+    pub fn offer(&self) -> Option<(Driver, &'static str)> {
+        let driver = [Driver::Ruxone, Driver::RuxoneC, Driver::RuxoneUs]
+            .into_iter()
+            .find(|d| self.has(*d));
+        let Some(driver) = driver else {
+            // Advised is to keep it; the rows of the drivers have a button.
+            if matches!(self.xone, Module::Installed | Module::Loaded) {
+                return None;
+            }
+            return Some((self.recommended(), "Install"))
+                .filter(|(driver, _)| self.refuses(*driver).is_none());
+        };
+        let missing = match driver {
+            Driver::Ruxone => self.ruxone == Module::NotBuilt || self.ruxoned == Service::Missing,
+            Driver::RuxoneC => {
+                self.ruxone_c == Module::NotBuilt || self.ruxoned == Service::Missing
+            }
+            Driver::RuxoneUs => self
+                .receivers
+                .iter()
+                .any(|r| r.driver.as_deref() == Some("mt76x2u")),
+        };
+        ((missing || self.no_firmware) && self.refuses(driver).is_none())
+            .then_some((driver, "Finish the installation"))
+    }
+
+    /// The kernel that runs now.
+    pub fn kernel(&self) -> &str {
+        &self.kernel
     }
 
     fn off_file(&self, driver: Driver) -> Option<&str> {
@@ -1318,6 +1397,18 @@ fn is_source_of(folder: &str, name: &str) -> bool {
 fn is_package_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "@._+-".contains(c);
     name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(plain)
+}
+
+fn no_firmware(root: &Path, plugged: &[Plugged]) -> bool {
+    let missing = |product: &str| {
+        let file = format!("usr/lib/firmware/xone_dongle_{product}.bin");
+        !fs::metadata(root.join(file)).is_ok_and(|m| m.len() > 0)
+    };
+    if plugged.is_empty() {
+        RECEIVERS.iter().all(|p| missing(p))
+    } else {
+        plugged.iter().any(|p| missing(&p.product))
+    }
 }
 
 fn receivers(root: &Path) -> Vec<Plugged> {
