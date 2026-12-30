@@ -10,7 +10,7 @@ Homepage: https://github.com/ruxone-dev/ruxone-apps
 Package: ruxone-apps
 Architecture: linux-any
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: ruxone-us | ruxone-manager1
+Recommends: ruxone-us | ruxone-manager1 | ruxone-service
 Suggests: ruxone-controllers
 Description: terminal apps for the ruxone Xbox wireless receiver drivers
  Status and settings of Xbox controllers that are connected through Microsoft's
@@ -20,7 +20,7 @@ Description: terminal apps for the ruxone Xbox wireless receiver drivers
 Package: ruxone-controllers
 Architecture: linux-any
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: ruxone-us | ruxone-manager1
+Recommends: ruxone-us | ruxone-manager1 | ruxone-service
 Description: desktop app for the ruxone Xbox wireless receiver drivers
  Pair, name, test and tune Xbox controllers that are connected through
  Microsoft's Xbox Wireless Adapter with a ruxone driver.
