@@ -23,6 +23,7 @@ use zbus::blocking::MessageIterator;
 use zbus::message::Type as MessageType;
 
 use crate::client::Client;
+use crate::deadzone::{Rest, RestStep};
 use crate::error::ClientError;
 use crate::model::{Controller, Status};
 use crate::tuning::{Curve, Setting, TuneValue};
@@ -293,6 +294,8 @@ struct Shared {
     /// Bumped on every change, so `poll` can tell.
     generation: u64,
     failed_at: Option<Instant>,
+    /// The measurement of the resting sticks, while one is wanted.
+    rest: Option<Rest>,
 }
 
 /// A running preview of one controller. Dropping it stops the preview
@@ -336,6 +339,7 @@ impl StickPreview {
             sample: RawInput::default(),
             generation: 1,
             failed_at: None,
+            rest: None,
         }));
         let mut preview = Self {
             controller: controller.path.clone(),
@@ -397,6 +401,22 @@ impl StickPreview {
     pub fn live(&self) -> Option<RawInput> {
         let s = lock(&self.shared);
         (s.state == PreviewState::Live).then_some(s.sample)
+    }
+
+    /// Begin to measure where the sticks rest (see [`crate::deadzone`]), anew
+    /// if one runs. It ends with the preview.
+    pub fn measure_rest(&self) {
+        lock(&self.shared).rest = Some(Rest::default());
+    }
+
+    /// How far the measurement is; `None` without one, or while the
+    /// preview is not live.
+    pub fn rest(&self) -> Option<RestStep> {
+        let s = &mut *lock(&self.shared);
+        if s.state != PreviewState::Live {
+            return None;
+        }
+        s.rest.as_mut().map(|r| r.step(Instant::now()))
     }
 
     /// It failed at least `after` ago (time to start a new one).
@@ -491,6 +511,10 @@ fn listen(client: &Client, c: &Controller, shared: &Arc<Mutex<Shared>>) -> Resul
                     right: (rx, ry),
                     triggers: (lt, rt),
                 };
+                let raw = s.sample;
+                if let Some(rest) = s.rest.as_mut() {
+                    rest.sample(raw, Instant::now());
+                }
                 s.generation += 1;
             }
         })
@@ -537,6 +561,7 @@ mod tests {
             sample: RawInput::default(),
             generation: 0,
             failed_at: None,
+            rest: None,
         });
         fail(&shared, &ClientError::NotAuthorized("no".into()));
         assert!(matches!(lock(&shared).state, PreviewState::Unsupported(_)));

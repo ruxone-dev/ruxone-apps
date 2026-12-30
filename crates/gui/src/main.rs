@@ -7,6 +7,7 @@
 //! page. Below 760 px it
 //! collapses to one pane. It speaks only `org.ruxone.Manager1`.
 
+mod deadzone;
 mod drawing;
 mod firmware;
 mod select;

@@ -24,19 +24,22 @@
 //!
 //! `--idle-power-off MINUTES` fixes the idle time, as the option of
 //! `ruxone-usd` does.
+//!
+//! `--resting` moves the sticks only now and then, to try measuring the
+//! deadzones.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ruxone_fake_service::{
-    Behaviour, FakeService, FixedService, Installer, Kernel, SCENARIOS, Versions, connected,
-    ready_receiver, scenario,
+    Behaviour, FakeService, FixedService, Installer, Kernel, SCENARIOS, Sticks, Versions,
+    connected, ready_receiver, scenario,
 };
 use ruxone_ipc::idle::{IDLE_MAX_MINUTES, parse_minutes};
 use ruxone_ipc::server::StartError;
 use ruxone_ipc::{ReceiverInfo, ReceiverState, exit, features};
 
-const USAGE: &str = "usage: ruxone-fake-service [SCENARIO|cycle|versions] [--address ADDR] [--backend ruxone|ruxone_c] [--features LIST] [--install ok|download|mismatch|exists|none] [--idle-power-off MINUTES]";
+const USAGE: &str = "usage: ruxone-fake-service [SCENARIO|cycle|versions] [--address ADDR] [--backend ruxone|ruxone_c] [--features LIST] [--install ok|download|mismatch|exists|none] [--idle-power-off MINUTES] [--resting]";
 
 /// The firmware download of the `no-firmware` scenario.
 const INSTALLER: Installer = Installer {
@@ -88,6 +91,7 @@ fn main() -> ExitCode {
     let mut list = None;
     let mut installer = Some(INSTALLER);
     let mut idle_fixed = None;
+    let mut sticks = Sticks::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--address" => address = args.next(),
@@ -122,6 +126,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(exit::USAGE);
                 }
             }
+            "--resting" => sticks = Sticks::Resting,
             "-h" | "--help" => {
                 println!(
                     "{USAGE}\nscenarios: {}, cycle, versions\nfeatures: {}",
@@ -161,6 +166,7 @@ fn main() -> ExitCode {
         step: Duration::from_millis(700),
         installer,
         idle_fixed,
+        sticks,
         ..Behaviour::default()
     };
     let kernel = match kernel(backend.as_deref(), list.as_deref()) {

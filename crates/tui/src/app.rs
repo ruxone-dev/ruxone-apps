@@ -18,7 +18,7 @@ use ruxone_client::{
 use ruxone_client::edits::Edits;
 use ruxone_client::guide::GuideLights;
 use ruxone_client::input::InputTest;
-use ruxone_client::{Client, PreviewState, StickPreview};
+use ruxone_client::{Client, PreviewState, RestStep, StickPreview};
 
 /// How long a toast stays.
 pub const TOAST_FOR: Duration = Duration::from_secs(4);
@@ -68,6 +68,12 @@ pub enum Dialog {
     },
     /// Switching a Chatpad on, with what that means.
     Chatpad {
+        path: String,
+        label: String,
+    },
+    /// Where the sticks rest is measured (by the preview); Enter sets the
+    /// deadzones it suggests.
+    Deadzones {
         path: String,
         label: String,
     },
@@ -233,7 +239,7 @@ pub struct App {
     /// Tuning changes not yet reported by the service.
     pub tune: Edits,
     /// The value before the last change, for `u`.
-    pub tune_undo: Option<(String, Setting, TuneValue)>,
+    pub tune_undo: Option<(String, Vec<(Setting, TuneValue)>)>,
 }
 
 impl Default for App {
@@ -915,6 +921,48 @@ impl App {
                     None
                 }
             },
+            Dialog::Deadzones { path, label } => {
+                let now = Instant::now();
+                let Some(c) = self.controller_at(&path) else {
+                    if !matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                        self.gone(&label);
+                    }
+                    return None;
+                };
+                match (key.code, self.rest(&path)) {
+                    (KeyCode::Esc | KeyCode::Char('q'), _) => return None,
+                    (KeyCode::Char('m'), _) => {
+                        // Never another controller than the one it names.
+                        if self.selected.as_ref() != Some(&path) {
+                            self.toast(
+                                format!("{label} is not the selected controller any more"),
+                                Level::Warn,
+                                now,
+                            );
+                            return None;
+                        }
+                        self.measure(now);
+                        // Its live input is not back yet: this stays to try
+                        // again.
+                        if self.dialog.is_some() {
+                            return None;
+                        }
+                    }
+                    (KeyCode::Enter, Some(RestStep::Done(n))) => {
+                        let leaving = self.leaving_profile(&path, now);
+                        let changes = n.changes(&self.tune.tuning(&c));
+                        if !leaving {
+                            // Both may be set already.
+                            return (!changes.is_empty())
+                                .then(|| self.tune_all(&c, &changes))
+                                .flatten();
+                        }
+                    }
+                    _ => {}
+                }
+                self.dialog = Some(Dialog::Deadzones { path, label });
+                None
+            }
             Dialog::GuideLight { path, label } => {
                 let c = self.controller_at(&path);
                 let setting = c.as_ref().map_or(GuideLightSetting::AT_CONNECT, |c| {
@@ -1025,13 +1073,15 @@ impl App {
             "g" => not(features::GUIDE_LED),
             "w" => not(features::WAKE),
             "s" => wording::no_idle_setting(s),
+            "m" => not(features::TUNING).or_else(|| not(features::PREVIEW)),
             _ => None,
         }
     }
 
     /// The setting `u` would undo for the selected controller.
     pub fn undo_setting(&self) -> Option<Setting> {
-        let (path, setting, _) = self.tune_undo.as_ref()?;
+        let (path, changes) = self.tune_undo.as_ref()?;
+        let (setting, _) = changes.first()?;
         (self.selected.as_ref() == Some(path)).then_some(*setting)
     }
 
@@ -1068,12 +1118,20 @@ impl App {
             KeyCode::Char('L') => Some((true, 1)),
             KeyCode::Char('H') => Some((false, 1)),
             KeyCode::Char('0' | 'u') => None,
+            KeyCode::Char('m') => {
+                self.measure(now);
+                return Some(None);
+            }
             _ => return None,
         };
         let Some(c) = self.selected_controller().cloned() else {
             return Some(None);
         };
-        let row = rows[self.tune_row.min(rows.len() - 1)];
+        // `u` changes the setting it undoes, whichever row the cursor is on.
+        let undo = self
+            .undo_setting()
+            .filter(|_| key.code == KeyCode::Char('u'));
+        let row = undo.map_or(rows[self.tune_row.min(rows.len() - 1)], TuneRow::Setting);
         let setting = match row {
             TuneRow::GuideLight => {
                 if let Some(why) = self
@@ -1094,27 +1152,15 @@ impl App {
             }
             TuneRow::Setting(s) => s,
         };
-        // `u` changes the setting it undoes, whichever setting's row the
-        // cursor is on.
-        let target = match key.code {
-            KeyCode::Char('u') => self.undo_setting().unwrap_or(setting),
-            _ => setting,
-        };
         let why = self
             .status
             .as_ref()
-            .and_then(|s| wording::no_tuning_of(s, &c, target));
+            .and_then(|s| wording::no_tuning_of(s, &c, setting));
         if let Some(why) = why {
             self.toast(format!("Cannot tune: {why}"), Level::Warn, now);
             return Some(None);
         }
-        // The values shown are those of the profile it leaves.
-        if self.tune.leaving(&c.path, now) {
-            self.toast(
-                "The profile is still being changed".into(),
-                Level::Warn,
-                now,
-            );
+        if self.leaving_profile(&c.path, now) {
             return Some(None);
         }
         let shown = self.tune_value(&c, setting);
@@ -1122,15 +1168,12 @@ impl App {
             (Some((up, by)), _) => self.tune.tuning(&c).step(setting, up, by),
             (None, KeyCode::Char('0')) => Some(setting.default_value()),
             _ => match self.tune_undo.take() {
-                Some((path, s, v)) if path == c.path => {
+                Some((path, changes)) if path == c.path => {
                     self.tune_row = rows
                         .iter()
-                        .position(|r| *r == TuneRow::Setting(s))
+                        .position(|r| *r == TuneRow::Setting(setting))
                         .unwrap_or(self.tune_row);
-                    let before = self.tune_value(&c, s);
-                    self.tune.want(&c.path, s, v);
-                    self.tune_undo = Some((path, s, before));
-                    return Some(self.tune_action(&c.path));
+                    return Some(self.tune_all(&c, &changes));
                 }
                 other => {
                     self.tune_undo = other;
@@ -1141,9 +1184,66 @@ impl App {
         let Some(next) = next.filter(|n| *n != shown) else {
             return Some(None);
         };
-        self.tune_undo = Some((c.path.clone(), setting, shown));
-        self.tune.want(&c.path, setting, next);
-        Some(self.tune_action(&c.path))
+        Some(self.tune_all(&c, &[(setting, next)]))
+    }
+
+    /// Set these, for `u` to take back together.
+    fn tune_all(&mut self, c: &Controller, changes: &[(Setting, TuneValue)]) -> Option<Action> {
+        let before = changes
+            .iter()
+            .map(|(s, _)| (*s, self.tune_value(c, *s)))
+            .collect();
+        self.tune_undo = Some((c.path.clone(), before));
+        for (s, v) in changes {
+            self.tune.want(&c.path, *s, *v);
+        }
+        self.tune_action(&c.path)
+    }
+
+    /// Whether the values shown are those of the profile it leaves; then a
+    /// toast says so.
+    fn leaving_profile(&mut self, path: &str, now: Instant) -> bool {
+        let leaving = self.tune.leaving(path, now);
+        if leaving {
+            self.toast(
+                "The profile is still being changed".into(),
+                Level::Warn,
+                now,
+            );
+        }
+        leaving
+    }
+
+    /// Begin to measure the deadzones of the selected controller.
+    fn measure(&mut self, now: Instant) {
+        let Some((s, c)) = self.status.as_ref().zip(self.selected_controller()) else {
+            return;
+        };
+        let preview = self.preview_for(c);
+        if let Some(why) = wording::cannot_measure(s, c, preview) {
+            self.toast(format!("Cannot measure: {why}"), Level::Warn, now);
+            return;
+        }
+        let (path, label) = (c.path.clone(), wording::controller_label(c));
+        if let Some(p) = preview {
+            p.measure_rest();
+        }
+        self.dialog = Some(Dialog::Deadzones { path, label });
+    }
+
+    /// How far the measurement for the controller at `path` is; `None`: its
+    /// live input ended.
+    pub fn rest(&self, path: &str) -> Option<RestStep> {
+        self.preview
+            .as_ref()
+            .filter(|p| p.controller == path)?
+            .rest()
+    }
+
+    /// Whether a measurement is on the screen: its time runs, and ends,
+    /// also while the sticks send nothing.
+    pub fn measuring(&self) -> bool {
+        matches!(self.dialog, Some(Dialog::Deadzones { .. }))
     }
 
     /// The next `SetTuning` call for this controller: what changed here

@@ -25,6 +25,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Stick deadzones, outer edge and curve | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxone-controllers`: deadzone | As ruxone |
 | Trigger range, invert Y | `ruxonectl` or `ruxone-tui` | **Unverified** | **Unverified** |
 | Rumble strength | `ruxonectl` | Service only | **Unverified**, only that the setting is kept |
+| Measuring the deadzones | **Unverified** | **Unverified** | **Unverified** |
 | Live stick preview | `ruxone-tui`, `ruxone-controllers` | `ruxone-tui` | **Unverified** |
 | Profiles | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |
 | Button remapping | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |

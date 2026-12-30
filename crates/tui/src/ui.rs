@@ -16,7 +16,7 @@ use ruxone_client::setup::{self, Advice, Facts};
 use ruxone_client::wording::{self, now_us};
 use ruxone_client::{
     Controller, ControllerState, GuideLightSetting, Link, LiveSource, LiveView, ReceiverState,
-    Setting, Status, Stick, TuneValue, features,
+    RestStep, Setting, Status, Stick, TuneValue, features,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -1644,8 +1644,6 @@ fn off_here(app: &App, key: &str) -> bool {
     let row = match key {
         _ if app.view != View::Tune => None,
         "←→" | "0" => Some(row),
-        // There is no undo on the light's row.
-        "u" if row == TuneRow::GuideLight => Some(row),
         "u" => Some(app.undo_setting().map_or(row, TuneRow::Setting)),
         _ => None,
     };
@@ -1662,6 +1660,19 @@ fn key_line(app: &App, theme: Theme, narrow: bool, width: u16) -> Line<'static> 
             Dialog::Rename { .. } => vec![("enter", "save"), ("esc", "cancel")],
             Dialog::Disconnect { .. } => vec![("y", "turn off"), ("n", "keep")],
             Dialog::Chatpad { .. } => vec![("y", "let it type"), ("n", "keep it off")],
+            Dialog::Deadzones { path, .. } => {
+                let done = matches!(app.rest(path), Some(RestStep::Done(_)));
+                let there =
+                    (app.status.as_ref()).is_some_and(|s| s.controller_by_path(path).is_some());
+                let mut v = vec![("esc", "cancel")];
+                if there {
+                    v.insert(0, ("m", "measure again"));
+                }
+                if done {
+                    v.insert(0, ("enter", "set"));
+                }
+                v
+            }
             Dialog::GuideLight { .. } => vec![
                 ("o", "off"),
                 ("s", "steady"),
@@ -1703,6 +1714,7 @@ fn key_line(app: &App, theme: Theme, narrow: bool, width: u16) -> Line<'static> 
             View::Tune => v.extend([
                 ("↑↓", "move"),
                 ("←→", "change"),
+                ("m", "measure deadzones"),
                 ("0", "default"),
                 ("u", "undo"),
             ]),
@@ -1772,7 +1784,7 @@ const KEYS: [(&str, &str); 21] = [
     ("1 2 3 4", "Overview, Tune, Test, Advanced"),
     ("↑ ↓  j k", "select a controller; a row in Tune"),
     ("← →  h l", "change the row in Tune (H L: by 1 %)"),
-    ("0  u", "row back to its default; undo (Tune)"),
+    ("0  u  m", "Tune: default; undo; measure deadzones"),
     ("p", "start pairing"),
     ("esc", "stop pairing; back to Overview"),
     ("tab", "next receiver, when there are several"),
@@ -1926,6 +1938,33 @@ fn draw_dialog(f: &mut Frame<'_>, app: &App, theme: Theme, d: &Dialog, area: Rec
                     Line::styled(format!(" {lasts}. Esc closes."), theme.dim()),
                 ],
             )
+        }
+        Dialog::Deadzones { path, label } => {
+            let step = app.rest(path);
+            let room = usize::from(DIALOG_WIDTH.min(area.width)).saturating_sub(4);
+            let c = app.status.as_ref().and_then(|s| s.controller_by_path(path));
+            let text = match c {
+                Some(_) => wording::rest_text(step),
+                None => "The controller went away.".into(),
+            };
+            let mut lines: Vec<_> = match (step, c) {
+                (Some(RestStep::Done(n)), Some(c)) => {
+                    wording::suggested_deadzones(n, &app.tune.tuning(c))
+                        .map(|l| Line::styled(format!(" {l}"), theme.chosen()))
+                        .into()
+                }
+                _ => {
+                    let far = match step {
+                        Some(RestStep::Watching(far)) => far,
+                        _ => 0.0,
+                    };
+                    let mut bar = vec![Span::raw(" ")];
+                    bar.extend(theme.bar(far, room.min(30)));
+                    vec![Line::from(bar), Line::raw("")]
+                }
+            };
+            lines.extend((wrapped(&text, room).into_iter()).map(|l| Line::raw(format!(" {l}"))));
+            (format!(" Deadzones of {label} "), lines)
         }
         Dialog::Idle { minutes, .. } => (
             " Switch off idle controllers ".to_owned(),

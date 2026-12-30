@@ -8,14 +8,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::KeyCode;
-use ruxone_client::{Bus, Client, Event, PreviewState, Watcher};
+use ruxone_client::{Bus, Client, Event, PreviewState, Setting, TuneValue, Watcher};
 use ruxone_fake_service::{
-    Behaviour, CallLog, FakeService, FixedService, Kernel, TestBus, scenario,
+    Behaviour, CallLog, FakeService, FixedService, Kernel, RawSticks, Sticks, TestBus, scenario,
 };
 
 use crate::Msg;
 use crate::app::tests::key;
-use crate::app::{App, Level, TuneRow, View};
+use crate::app::{Action, App, Dialog, Level, TuneRow, View};
 use crate::ui::tests::render;
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -517,4 +517,117 @@ fn a_controller_back_after_resume_is_the_one_identified() {
         session.toasts.last().map(|t| t.1.as_str()),
         Some("Xbox Series X|S controller rumbles and blinks now")
     );
+}
+
+/// `m` in Tune: measure, look at the suggestion, set both, undo both.
+#[test]
+fn deadzones_are_measured_then_set() {
+    let Some(bus) = TestBus::start() else { return };
+    let sticks = |left_x, right_y| Behaviour {
+        sticks: Sticks::At(RawSticks {
+            left_x,
+            right_y,
+            ..RawSticks::default()
+        }),
+        ..Behaviour::default()
+    };
+    let initial = scenario("two-pads").unwrap();
+    let svc = FakeService::start(Some(&bus.address), initial, sticks(0, 0)).unwrap();
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let mut app = App::new();
+    app.client = Some(client.clone());
+    let watch = client.watch().unwrap();
+    let mut run = Run {
+        app,
+        watch,
+        events: Vec::new(),
+    };
+    run.step();
+    run.all_identified(2);
+    let press = |run: &mut Run, code| run.app.on_key(key(code), Instant::now());
+    let shows = |run: &mut Run, text: &str| {
+        let start = Instant::now();
+        loop {
+            run.app.tick(Instant::now());
+            let screen = render(&run.app, 100, 30);
+            if screen.contains(text) {
+                return;
+            }
+            assert!(start.elapsed() < WAIT * 2, "no {text}: {screen}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    press(&mut run, KeyCode::Char('2'));
+    let start = Instant::now();
+    while run.app.preview.as_ref().unwrap().state() != PreviewState::Live {
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // From the last row, the Guide light.
+    run.app.tune_row = TuneRow::all().len() - 1;
+    press(&mut run, KeyCode::Char('m'));
+    shows(&mut run, "Push both sticks far out");
+    assert_eq!(press(&mut run, KeyCode::Enter), None);
+    assert!(run.app.dialog.is_some(), "too early to set anything");
+    svc.set_behaviour(sticks(30000, 30000));
+    shows(&mut run, "Let go of both sticks");
+    svc.set_behaviour(sticks(-2000, 500));
+    shows(&mut run, "Do not touch the sticks");
+    assert!(run.app.measuring());
+    shows(&mut run, "Left stick: 0 % → 10 %");
+    shows(&mut run, "Right stick: 0 % → 5 %");
+    assert!(render(&run.app, 100, 30).contains("enter  set"));
+
+    let changes = |a: Option<Action>| match a {
+        Some(Action::Tune(_, changes)) => changes,
+        other => panic!("{other:?}"),
+    };
+    let set = press(&mut run, KeyCode::Enter);
+    assert!(run.app.dialog.is_none());
+    run.app
+        .on_result(set.as_ref().unwrap(), Ok(String::new()), Instant::now());
+    let pair = |l, r| {
+        vec![
+            (Setting::LeftInner, TuneValue::Percent(l)),
+            (Setting::RightInner, TuneValue::Percent(r)),
+        ]
+    };
+    assert_eq!(changes(set), pair(10, 5));
+    let undo = press(&mut run, KeyCode::Char('u'));
+    assert_eq!(changes(undo), pair(0, 0));
+    assert_eq!(run.app.tune_row, 0, "the cursor shows what was undone");
+
+    // The live input ends with the view; the dialog says so and sets nothing.
+    press(&mut run, KeyCode::Char('m'));
+    assert!(matches!(run.app.dialog, Some(Dialog::Deadzones { .. })));
+    run.app.preview = None;
+    assert!(render(&run.app, 100, 30).contains("live input of the controller ended"));
+    assert_eq!(press(&mut run, KeyCode::Enter), None);
+    // Not back yet: `m` keeps it open to try again, then starts anew.
+    press(&mut run, KeyCode::Char('m'));
+    assert!(run.app.dialog.is_some());
+    shows(&mut run, "live input of the controller ended");
+    let start = Instant::now();
+    while run.app.preview.as_ref().unwrap().state() != PreviewState::Live {
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    press(&mut run, KeyCode::Char('m'));
+    shows(&mut run, "Push both sticks far out");
+    // Another controller is selected meanwhile: it is not measured instead.
+    let other = run.app.controllers()[1].path.clone();
+    let first = run.app.selected.replace(other);
+    press(&mut run, KeyCode::Char('m'));
+    assert!(run.app.dialog.is_none());
+    run.app.selected = first;
+    run.app.tick(Instant::now());
+    run.app.dialog = Some(Dialog::Deadzones {
+        path: "/gone".into(),
+        label: "Couch".into(),
+    });
+    let screen = render(&run.app, 100, 30);
+    assert!(screen.contains("The controller went away."), "{screen}");
+    assert!(!screen.contains("measure again"), "{screen}");
+    press(&mut run, KeyCode::Esc);
+    assert!(run.app.dialog.is_none());
 }
