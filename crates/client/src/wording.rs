@@ -140,7 +140,7 @@ pub fn cannot_measure(
 /// the live input ended.
 pub fn rest_text(step: Option<RestStep>) -> String {
     match step {
-        None => "The live input of the controller ended. Measure again.".into(),
+        None => "The live input of the controller ended. Measure again when it is back.".into(),
         Some(RestStep::Move { left, right }) => {
             let which = match (left, right) {
                 (false, true) => "the left stick",

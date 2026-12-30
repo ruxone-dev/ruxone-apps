@@ -1491,8 +1491,6 @@ fn off_here(app: &App, key: &str) -> bool {
     let row = match key {
         _ if app.view != View::Tune => None,
         "←→" | "0" => Some(row),
-        // There is no undo on the light's row.
-        "u" if row == TuneRow::GuideLight => Some(row),
         "u" => Some(app.undo_setting().map_or(row, TuneRow::Setting)),
         _ => None,
     };
@@ -1511,7 +1509,12 @@ fn key_line(app: &App, theme: Theme, narrow: bool, width: u16) -> Line<'static> 
             Dialog::Chatpad { .. } => vec![("y", "let it type"), ("n", "keep it off")],
             Dialog::Deadzones { path, .. } => {
                 let done = matches!(app.rest(path), Some(RestStep::Done(_)));
-                let mut v = vec![("m", "measure again"), ("esc", "cancel")];
+                let there =
+                    (app.status.as_ref()).is_some_and(|s| s.controller_by_path(path).is_some());
+                let mut v = vec![("esc", "cancel")];
+                if there {
+                    v.insert(0, ("m", "measure again"));
+                }
                 if done {
                     v.insert(0, ("enter", "set"));
                 }

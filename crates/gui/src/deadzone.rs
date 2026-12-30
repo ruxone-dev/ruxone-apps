@@ -11,8 +11,15 @@ use ruxone_client::{RestStep, Tuning, wording};
 /// What the dialog shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// `None`: the live input ended.
-    Step(Option<RestStep>, Box<Tuning>),
+    Step {
+        /// `None`: the live input ended.
+        step: Option<RestStep>,
+        now: Box<Tuning>,
+        /// A new measurement could begin.
+        again: bool,
+        /// The settings can be changed.
+        set: bool,
+    },
     /// The controller went away.
     Gone,
 }
@@ -23,6 +30,8 @@ pub struct Measuring {
     pub dialog: adw::AlertDialog,
     bar: gtk::ProgressBar,
     result: gtk::Label,
+    /// Around both, so one that is always shown.
+    child: gtk::Box,
     shown: RefCell<Option<View>>,
 }
 
@@ -59,6 +68,7 @@ impl Measuring {
             dialog,
             bar,
             result,
+            child,
             shown: RefCell::new(None),
         }
     }
@@ -69,7 +79,7 @@ impl Measuring {
         }
         let (text, done) = match &view {
             View::Gone => ("The controller went away.".to_owned(), None),
-            View::Step(step, now) => {
+            View::Step { step, now, .. } => {
                 let done = match step {
                     Some(RestStep::Done(n)) => {
                         Some(wording::suggested_deadzones(*n, now).join("\n"))
@@ -80,20 +90,26 @@ impl Measuring {
             }
         };
         self.bar.set_fraction(match view {
-            View::Step(Some(RestStep::Watching(far)), _) => far,
+            View::Step {
+                step: Some(RestStep::Watching(far)),
+                ..
+            } => far,
             _ => 0.0,
         });
         self.bar.set_visible(done.is_none());
         self.result.set_visible(done.is_some());
-        self.dialog.set_response_enabled("set", done.is_some());
-        self.dialog
-            .set_response_enabled("again", view != View::Gone);
+        let (again, set) = match view {
+            View::Step { again, set, .. } => (again, set && done.is_some()),
+            View::Gone => (false, false),
+        };
+        self.dialog.set_response_enabled("again", again);
+        self.dialog.set_response_enabled("set", set);
         if self.dialog.body() != text {
             self.dialog.set_body(&text);
             let spoken = done
                 .as_ref()
                 .map_or_else(|| text.clone(), |d| format!("{d}\n{text}"));
-            self.result
+            self.child
                 .announce(&spoken, gtk::AccessibleAnnouncementPriority::Medium);
         }
         self.result.set_label(&done.unwrap_or_default());

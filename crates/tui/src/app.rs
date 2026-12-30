@@ -844,6 +844,15 @@ impl App {
                 match (key.code, self.rest(&path)) {
                     (KeyCode::Esc | KeyCode::Char('q'), _) => return None,
                     (KeyCode::Char('m'), _) => {
+                        // Never another controller than the one it names.
+                        if self.selected.as_ref() != Some(&path) {
+                            self.toast(
+                                format!("{label} is not the selected controller any more"),
+                                Level::Warn,
+                                now,
+                            );
+                            return None;
+                        }
                         self.measure(now);
                         // Its live input is not back yet: this stays to try
                         // again.
@@ -1030,7 +1039,11 @@ impl App {
         let Some(c) = self.selected_controller().cloned() else {
             return Some(None);
         };
-        let row = rows[self.tune_row.min(rows.len() - 1)];
+        // `u` changes the setting it undoes, whichever row the cursor is on.
+        let undo = self
+            .undo_setting()
+            .filter(|_| key.code == KeyCode::Char('u'));
+        let row = undo.map_or(rows[self.tune_row.min(rows.len() - 1)], TuneRow::Setting);
         let setting = match row {
             TuneRow::GuideLight => {
                 if let Some(why) = self
@@ -1051,16 +1064,10 @@ impl App {
             }
             TuneRow::Setting(s) => s,
         };
-        // `u` changes the setting it undoes, whichever setting's row the
-        // cursor is on.
-        let target = match key.code {
-            KeyCode::Char('u') => self.undo_setting().unwrap_or(setting),
-            _ => setting,
-        };
         let why = self
             .status
             .as_ref()
-            .and_then(|s| wording::no_tuning_of(s, &c, target));
+            .and_then(|s| wording::no_tuning_of(s, &c, setting));
         if let Some(why) = why {
             self.toast(format!("Cannot tune: {why}"), Level::Warn, now);
             return Some(None);
@@ -1076,7 +1083,7 @@ impl App {
                 Some((path, changes)) if path == c.path => {
                     self.tune_row = rows
                         .iter()
-                        .position(|r| *r == TuneRow::Setting(target))
+                        .position(|r| *r == TuneRow::Setting(setting))
                         .unwrap_or(self.tune_row);
                     return Some(self.tune_all(&c, &changes));
                 }
@@ -1145,10 +1152,10 @@ impl App {
             .rest()
     }
 
-    /// Whether a measurement's time runs on the screen.
+    /// Whether a measurement is on the screen: its time runs, and ends,
+    /// also while the sticks send nothing.
     pub fn measuring(&self) -> bool {
-        matches!(&self.dialog, Some(Dialog::Deadzones { path, .. })
-            if matches!(self.rest(path), Some(RestStep::Watching(_))))
+        matches!(self.dialog, Some(Dialog::Deadzones { .. }))
     }
 
     /// The next `SetTuning` call for this controller: what changed here

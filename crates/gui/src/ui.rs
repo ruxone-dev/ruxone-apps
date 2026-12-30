@@ -1852,13 +1852,18 @@ impl Ui {
             return;
         };
         let path = &open.controller;
-        let now = {
-            let m = self.model.borrow();
-            let c = m.status.as_ref().and_then(|s| s.controller_by_path(path));
-            c.map(|c| self.tune.borrow().tuning(c))
-        };
-        open.show(now.map_or(deadzone::View::Gone, |now| {
-            deadzone::View::Step(self.rest_step(path), Box::new(now))
+        let step = self.rest_step(path);
+        let m = self.model.borrow();
+        let edits = self.tune.borrow();
+        let c = (m.status.as_ref()).and_then(|s| Some((s, s.controller_by_path(path)?)));
+        open.show(c.map_or(deadzone::View::Gone, |(s, c)| {
+            let preview = m.preview.as_ref().filter(|p| p.controller == *path);
+            deadzone::View::Step {
+                step,
+                now: Box::new(edits.tuning(c)),
+                again: wording::cannot_measure(s, c, preview).is_none(),
+                set: !edits.leaving(path, Instant::now()),
+            }
         }));
     }
 
@@ -4161,6 +4166,36 @@ mod tests {
         assert!(ui.says("Right stick: 0 % → 5 %"));
         assert!(can_set());
         assert_eq!(kept(), [TuneValue::Percent(0); 2], "only once confirmed");
+        // Not while the profile changes: the values would go into the next.
+        let path = ui.selected().unwrap().path;
+        ui.tune.borrow_mut().leave(&path);
+        turn("the button to wait", || !can_set());
+        ui.tune.borrow_mut().left(&path, false, Instant::now());
+        turn("the button", can_set);
+        ui.button("Measure again").emit_clicked();
+        turn("the first step again", || {
+            ui.says("Push both sticks far out")
+        });
+        assert!(!can_set());
+        // The live input ends: nothing to set, and no new start before it
+        // is back.
+        let can_repeat = || {
+            let m = ui.measuring.borrow();
+            m.as_ref().unwrap().dialog.is_response_enabled("again")
+        };
+        assert!(can_repeat());
+        ui.model.borrow_mut().preview = None;
+        ui.update_measuring();
+        assert!(ui.says("The live input of the controller ended") && !can_repeat());
+        turn("the live input", can_repeat);
+        ui.button("Measure again").emit_clicked();
+        turn("the first step anew", || {
+            ui.says("Push both sticks far out")
+        });
+        svc.set_behaviour(sticks(30000, 30000));
+        turn("both moved", || ui.says("Let go of both sticks"));
+        svc.set_behaviour(sticks(-2000, 500));
+        turn("the result anew", can_set);
         ui.button("Set deadzones").emit_clicked();
         let set = [TuneValue::Percent(10), TuneValue::Percent(5)];
         turn("the deadzones", || kept() == set);

@@ -563,6 +563,8 @@ fn deadzones_are_measured_then_set() {
         assert!(start.elapsed() < WAIT);
         std::thread::sleep(Duration::from_millis(5));
     }
+    // From the last row, the Guide light.
+    run.app.tune_row = TuneRow::all().len() - 1;
     press(&mut run, KeyCode::Char('m'));
     shows(&mut run, "Push both sticks far out");
     assert_eq!(press(&mut run, KeyCode::Enter), None);
@@ -574,7 +576,7 @@ fn deadzones_are_measured_then_set() {
     assert!(run.app.measuring());
     shows(&mut run, "Left stick: 0 % → 10 %");
     shows(&mut run, "Right stick: 0 % → 5 %");
-    assert!(!run.app.measuring());
+    assert!(render(&run.app, 100, 30).contains("enter  set"));
 
     let changes = |a: Option<Action>| match a {
         Some(Action::Tune(_, changes)) => changes,
@@ -593,6 +595,7 @@ fn deadzones_are_measured_then_set() {
     assert_eq!(changes(set), pair(10, 5));
     let undo = press(&mut run, KeyCode::Char('u'));
     assert_eq!(changes(undo), pair(0, 0));
+    assert_eq!(run.app.tune_row, 0, "the cursor shows what was undone");
 
     // The live input ends with the view; the dialog says so and sets nothing.
     press(&mut run, KeyCode::Char('m'));
@@ -600,6 +603,31 @@ fn deadzones_are_measured_then_set() {
     run.app.preview = None;
     assert!(render(&run.app, 100, 30).contains("live input of the controller ended"));
     assert_eq!(press(&mut run, KeyCode::Enter), None);
+    // Not back yet: `m` keeps it open to try again, then starts anew.
+    press(&mut run, KeyCode::Char('m'));
+    assert!(run.app.dialog.is_some());
+    shows(&mut run, "live input of the controller ended");
+    let start = Instant::now();
+    while run.app.preview.as_ref().unwrap().state() != PreviewState::Live {
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    press(&mut run, KeyCode::Char('m'));
+    shows(&mut run, "Push both sticks far out");
+    // Another controller is selected meanwhile: it is not measured instead.
+    let other = run.app.controllers()[1].path.clone();
+    let first = run.app.selected.replace(other);
+    press(&mut run, KeyCode::Char('m'));
+    assert!(run.app.dialog.is_none());
+    run.app.selected = first;
+    run.app.tick(Instant::now());
+    run.app.dialog = Some(Dialog::Deadzones {
+        path: "/gone".into(),
+        label: "Couch".into(),
+    });
+    let screen = render(&run.app, 100, 30);
+    assert!(screen.contains("The controller went away."), "{screen}");
+    assert!(!screen.contains("measure again"), "{screen}");
     press(&mut run, KeyCode::Esc);
     assert!(run.app.dialog.is_none());
 }
