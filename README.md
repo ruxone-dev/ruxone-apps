@@ -15,7 +15,7 @@ Programs to see and set up Xbox controllers that are connected through Microsoft
 
 ## Install
 
-1. **Install a driver first.** The apps show nothing without one. [Which driver to use](https://github.com/ruxone-dev/ruxone/blob/main/docs/comparison.md) helps you choose, also whether you need another driver at all. With [ruxone](https://github.com/ruxone-dev/ruxone) or [ruxone-c](https://github.com/ruxone-dev/ruxone-c) the apps also need the service [`ruxoned`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxoned); [ruxone-us](https://github.com/ruxone-dev/ruxone-us) needs nothing else.
+1. **Install a driver first.** The apps show no controllers without one. If you have the desktop app already, its [setup page](#ruxone-controllers) names the driver for your computer and the commands. [Which driver to use](https://github.com/ruxone-dev/ruxone/blob/main/docs/comparison.md) helps you choose, also whether you need another driver at all. With [ruxone](https://github.com/ruxone-dev/ruxone) or [ruxone-c](https://github.com/ruxone-dev/ruxone-c) the apps also need the service [`ruxoned`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxoned); [ruxone-us](https://github.com/ruxone-dev/ruxone-us) needs nothing else.
 2. **Get the sources side by side.** The build needs a `ruxone-us` checkout beside this one:
 
    ```text
@@ -56,7 +56,7 @@ ruxonectl identify couch       # which one is it? It rumbles and its light blink
 
 If the receiver's firmware is missing, the desktop app asks once whether to download it from Microsoft. It links to Microsoft's terms; you can accept them after opening that page, and nothing is downloaded before you accept them and enter an administrator password. After "Not now" the button **Download firmware** stays on its page. This needs a driver service with interface 1.12; with an older one, use the command in the driver's README.
 
-If it says that no driver service is running, plug in the receiver: the installed driver runs only while one is there.
+If it says that no driver service is running, plug in the receiver: the installed driver runs only while one is there. Without an installed driver, the desktop app and `ruxone-tui` open the driver setup instead.
 
 ## ruxonectl
 
@@ -125,9 +125,11 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 | `n` | Rename the controller |
 | `x` | Turn the controller off (asks once) |
 | `e` | In Advanced, export diagnostics |
+| `d` | Driver setup: what is installed, which driver fits, and the commands; `esc` closes it |
 | `PgUp` `PgDn`, `f` | In Advanced, scroll the event log; follow it again |
 | `?`, `q` | Show the keys; quit |
 
+- **Driver setup** opens by itself while no ruxone driver is installed. It has the same text as [in the desktop app](#ruxone-controllers).
 - **Overview and Test** light up the drawing of the selected controller while you use it, each trigger from its middle outwards as far as you pull it; Test also shows the numbers.
 - **Greyed-out keys:** the running driver cannot do that. Pressing one says why.
 - **Changing wake** needs an administrator. Without a polkit agent in the session the program says so; `sudo ruxonectl wake on` or `off` works instead.
@@ -139,6 +141,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 
 ## ruxone-controllers
 
+- **Driver setup:** shows your system, kernel, Secure Boot, the receiver and which drivers and services are installed. It recommends one driver, says why, and gives the commands to copy. It changes nothing itself. It opens by itself while no ruxone driver is installed; later it is under **Receiver** in the sidebar. For xone and xpadneo it links to their own instructions.
 - **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
 - **Pairing:** the window says when a controller has paired, or that none was found.
 - **Another driver has the receiver:** the app shows the command that unloads it, with a button to copy it.

@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ruxone_client::setup::Facts;
 use ruxone_client::wording;
 use ruxone_client::{
     ClientError, Controller, ControllerState, Event, GuideLight, GuideLightSetting, Link, Receiver,
@@ -197,6 +198,14 @@ pub struct App {
     /// Selected controller (object path).
     pub selected: Option<String>,
     pub dialog: Option<Dialog>,
+    /// What is installed on this computer; `None` before it is read.
+    pub facts: Option<Facts>,
+    /// The setup page was opened with `d`.
+    pub setup_opened: bool,
+    /// Lines scrolled down on the setup page.
+    pub setup_scroll: usize,
+    /// How far it can be scrolled, as last drawn.
+    pub setup_overflow: Cell<usize>,
     /// Lines of the help the terminal had no room for when last drawn.
     pub help_overflow: Cell<usize>,
     pub toast: Option<Toast>,
@@ -239,6 +248,10 @@ impl App {
             view: View::Overview,
             selected: None,
             dialog: None,
+            facts: None,
+            setup_opened: false,
+            setup_scroll: 0,
+            setup_overflow: Cell::new(0),
             help_overflow: Cell::new(0),
             toast: None,
             log: VecDeque::new(),
@@ -266,6 +279,50 @@ impl App {
             .and_then(|name| status.receiver_named(name))
             .filter(|r| r.is_present())
             .or_else(|| status.receiver())
+    }
+
+    /// What the setup page shows, while it is shown: opened with `d`, or by
+    /// itself when nobody answers and neither a driver nor a service of ours
+    /// is installed.
+    pub fn setup(&self) -> Option<&Facts> {
+        let facts = self.facts.as_ref()?;
+        let by_itself = self.link == Link::NoService
+            && self.view != View::Advanced
+            && facts.nothing_installed();
+        (self.setup_opened || by_itself).then_some(facts)
+    }
+
+    /// Whether the installed drivers have to be looked up again.
+    pub fn needs_facts(&self) -> bool {
+        self.setup_opened || self.link == Link::NoService
+    }
+
+    /// Whether a key belongs to the setup page: scrolls it, or closes it.
+    fn setup_key(&mut self, key: KeyEvent) -> bool {
+        if self.setup().is_none() {
+            return false;
+        }
+        let max = self.setup_overflow.get();
+        let at = self.setup_scroll.min(max);
+        self.setup_scroll = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => at.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => (at + 1).min(max),
+            KeyCode::PageUp => at.saturating_sub(10),
+            KeyCode::PageDown => (at + 10).min(max),
+            KeyCode::Esc | KeyCode::Char('d') if self.setup_opened => {
+                self.setup_opened = false;
+                0
+            }
+            // Only leaving, help and the views work beside it.
+            KeyCode::Char('q' | '?') => return false,
+            KeyCode::Char('1'..='4') => {
+                self.setup_opened = false;
+                self.setup_scroll = 0;
+                return false;
+            }
+            _ => at,
+        };
+        true
     }
 
     /// Which of how many plugged-in receivers [`Self::receiver`] is
@@ -579,6 +636,9 @@ impl App {
         if let Some(dialog) = self.dialog.take() {
             return self.on_dialog_key(dialog, key);
         }
+        if self.setup_key(key) {
+            return None;
+        }
         if self.view == View::Tune
             && let Some(action) = self.tune_key(key, now)
         {
@@ -590,6 +650,10 @@ impl App {
             KeyCode::Char(c @ '1'..='4') => {
                 self.view = View::ALL[usize::from(c as u8 - b'1')];
                 self.sync_input();
+            }
+            KeyCode::Char('d') => {
+                self.setup_opened = true;
+                self.setup_scroll = 0;
             }
             KeyCode::Tab => self.next_receiver(),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
@@ -1885,6 +1949,45 @@ pub(crate) mod tests {
         let undo = app.on_key(key(KeyCode::Char('u')), now);
         assert!(matches!(undo, Some(Action::Tune(..))), "{undo:?}");
         assert!(app.toast.is_none());
+    }
+
+    #[test]
+    fn setup_opens_and_closes() {
+        let mut app = App::new();
+        let now = Instant::now();
+        app.on_events(&[], None, "t", now);
+        assert!(app.setup().is_none(), "nothing read yet");
+        app.facts = Some(Facts::default());
+        assert!(app.setup().is_some(), "by itself");
+        app.setup_overflow.set(12);
+        app.on_key(key(KeyCode::PageDown), now);
+        app.on_key(key(KeyCode::PageDown), now);
+        assert_eq!(app.setup_scroll, 12);
+        app.on_key(key(KeyCode::Up), now);
+        assert_eq!(app.setup_scroll, 11);
+        // The diagnostics stay in reach.
+        app.on_key(key(KeyCode::Char('4')), now);
+        assert!(app.setup().is_none());
+        app.on_key(key(KeyCode::Char('d')), now);
+        assert!(app.setup().is_some());
+        app.on_key(key(KeyCode::Esc), now);
+        assert!(app.setup().is_none());
+        assert_eq!(app.view, View::Advanced);
+        // Beside controllers only when opened, and their keys rest.
+        app.on_events(
+            &[],
+            Some(status(vec![pad(1, "Desk", "connected")])),
+            "t",
+            now,
+        );
+        app.view = View::Overview;
+        assert!(app.setup().is_none());
+        app.on_key(key(KeyCode::Char('d')), now);
+        assert!(app.setup().is_some());
+        assert_eq!(app.on_key(key(KeyCode::Char('r')), now), None);
+        app.on_key(key(KeyCode::Char('1')), now);
+        assert!(app.setup().is_none());
+        assert!(!app.quit);
     }
 
     #[test]

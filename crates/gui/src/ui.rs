@@ -22,6 +22,7 @@ use ruxone_client::guide::GuideLights;
 use ruxone_client::input::InputTest;
 use ruxone_client::pairing;
 use ruxone_client::pose::Pose;
+use ruxone_client::setup::{self, Facts};
 use ruxone_client::wording::{self, now_us};
 use ruxone_client::{
     Bus, Client, ClientError, Controller, ControllerState, DEFAULT_PROFILE, Event, GuideLight,
@@ -52,6 +53,8 @@ const PAIR_NOT_OPENED: &str = "The driver did not start pairing. Try again.";
 const PAIR_OPENS: Duration = Duration::from_secs(5);
 const INPUT_RETRY: Duration = Duration::from_secs(3);
 const LOG_LINES: usize = 500;
+/// How often the installed drivers are looked up while a page shows them.
+const FACTS_AGAIN: Duration = Duration::from_secs(3);
 /// A number that did not change for this long is sent.
 const RESTS: Duration = Duration::from_millis(300);
 /// How long the closed window waits for changed settings to be saved.
@@ -99,6 +102,8 @@ enum Msg {
     Switched(String, Result<String, ClientError>),
     /// A firmware installation ended: the receiver's name.
     Firmware(String, Result<(), ClientError>),
+    /// What is installed was read again.
+    Facts(Box<Facts>),
 }
 
 /// One event log line. `redacted` leaves out names the user gave (for the
@@ -110,6 +115,8 @@ struct LogLine {
 }
 
 struct Model {
+    /// What is installed on this computer.
+    facts: Facts,
     status: Option<Status>,
     link: Link,
     selection: Selection,
@@ -129,7 +136,7 @@ struct Model {
     caption: String,
     /// The page was rebuilt for this status and selection (Advanced looks
     /// different when it was opened than when it stands in).
-    shown: Option<(Option<Status>, Link, Selection)>,
+    shown: Option<(Option<Status>, Link, Selection, Facts)>,
     /// The firmware installation started here.
     firmware: Option<Work>,
     /// The page the content shows now.
@@ -267,6 +274,10 @@ pub struct Ui {
     firmware_wanted: Cell<Option<Instant>>,
     /// Where diagnostics go; `None` without a home.
     exports: Option<PathBuf>,
+    /// Where the system's files are: `/`, or a recorded system in tests.
+    root: PathBuf,
+    /// When [`Model::facts`] was read last; `None` while it is being read.
+    facts_at: Cell<Option<Instant>>,
     /// Tuning changes not yet reported by the service.
     tune: RefCell<Edits>,
     /// The window was closed and saves the last changes, until then at most.
@@ -325,7 +336,7 @@ impl Ui {
             }
         };
         let asked = Asked::load(Asked::directory());
-        Self::open(app, client, asked, diagnostics::directory());
+        Self::open(app, client, asked, diagnostics::directory(), "/".into());
     }
 
     /// As [`Ui::start`], then the question about missing firmware.
@@ -344,9 +355,10 @@ impl Ui {
         client: Client,
         asked: Asked,
         exports: Option<PathBuf>,
+        root: PathBuf,
     ) -> Rc<Self> {
         let (tx, rx) = mpsc::channel();
-        let ui = Rc::new(Self::build(app, client, tx, asked, exports));
+        let ui = Rc::new(Self::build(app, client, tx, asked, exports, root));
         // Once: the rows are rebuilt, the handler looks them up by index.
         let me = Rc::downgrade(&ui);
         ui.nav.connect_row_activated(move |_, row| {
@@ -359,7 +371,11 @@ impl Ui {
                 Some(page) => {
                     {
                         let m = &mut *ui.model.borrow_mut();
-                        if page == Page::Advanced && m.selection.stands_in() {
+                        let on_setup = shows_setup(m) && *m.selection.page() != Page::Setup;
+                        if page == Page::Advanced && on_setup {
+                            // Setup stands in for the receiver's page, which
+                            // has a button of its own there.
+                        } else if page == Page::Advanced && m.selection.stands_in() {
                             // Open already: back to what there is to do.
                             m.selection.close();
                         } else {
@@ -443,6 +459,7 @@ impl Ui {
         tx: Sender<Msg>,
         asked: Asked,
         exports: Option<PathBuf>,
+        root: PathBuf,
     ) -> Self {
         let nav = gtk::ListBox::new();
         nav.add_css_class("navigation-sidebar");
@@ -493,6 +510,7 @@ impl Ui {
             client,
             tx,
             model: RefCell::new(Model {
+                facts: Facts::read(&root),
                 status: None,
                 link: Link::Starting,
                 selection: Selection::default(),
@@ -516,6 +534,8 @@ impl Ui {
             firmware_asked: asked,
             firmware_wanted: Cell::new(None),
             exports,
+            root,
+            facts_at: Cell::new(Some(Instant::now())),
             tune: RefCell::new(Edits::default()),
             closing: Cell::new(None),
             tune_rows: RefCell::new(HashMap::new()),
@@ -625,6 +645,10 @@ impl Ui {
                     self.run_after_settings();
                 }
                 Msg::Firmware(receiver, result) => self.firmware_done(&receiver, result),
+                Msg::Facts(facts) => {
+                    self.model.borrow_mut().facts = *facts;
+                    self.facts_at.set(Some(Instant::now()));
+                }
             }
             changed = true;
         }
@@ -644,6 +668,7 @@ impl Ui {
         self.paint_preview();
         self.update_pairing();
         self.update_firmware();
+        self.update_facts();
         self.finish_closing();
     }
 
@@ -747,6 +772,26 @@ impl Ui {
         spawned.is_ok()
     }
 
+    /// Read again what is installed, while a page depends on it: the person
+    /// may be installing a driver.
+    fn update_facts(&self) {
+        let used = {
+            let m = self.model.borrow();
+            m.link == Link::NoService || *m.selection.page() == Page::Setup
+        };
+        if !used
+            || self
+                .facts_at
+                .get()
+                .is_none_or(|at| at.elapsed() < FACTS_AGAIN)
+        {
+            return;
+        }
+        let root = self.root.clone();
+        let read = self.start_call(move |_| Msg::Facts(Box::new(Facts::read(&root))));
+        self.facts_at.set((!read).then(Instant::now));
+    }
+
     fn selected(&self) -> Option<Controller> {
         let m = self.model.borrow();
         let Page::Controller(path) = m.selection.page() else {
@@ -760,7 +805,12 @@ impl Ui {
         {
             let m = &mut *self.model.borrow_mut();
             m.selection.follow(m.status.as_ref());
-            let now = (m.status.clone(), m.link.clone(), m.selection.clone());
+            let now = (
+                m.status.clone(),
+                m.link.clone(),
+                m.selection.clone(),
+                m.facts.clone(),
+            );
             if m.shown.as_ref() == Some(&now) {
                 return;
             }
@@ -774,7 +824,10 @@ impl Ui {
     fn select_shown(&self) {
         let at = {
             let m = self.model.borrow();
-            let page = m.selection.page();
+            let page = match m.selection.page() {
+                Page::Setup => &Page::Advanced,
+                page => page,
+            };
             m.nav.iter().position(|p| p.as_ref() == Some(page))
         };
         let row = at
@@ -817,6 +870,9 @@ impl Ui {
             (Link::Up, Some(r)) => ("Receiver".to_owned(), receiver_sub(m.status.as_ref(), r)),
             (Link::Up, None) => ("Receiver".to_owned(), "No receiver reported".to_owned()),
             (Link::Starting, _) => ("Receiver".to_owned(), "Connecting…".to_owned()),
+            (Link::NoService, _) if m.facts.nothing_installed() => {
+                ("Receiver".to_owned(), "No driver installed".to_owned())
+            }
             _ => ("Receiver".to_owned(), "Driver not running".to_owned()),
         };
         let r = add(
@@ -825,7 +881,8 @@ impl Ui {
             &mut targets,
         );
         r.update_property(&[gtk::accessible::Property::Label(&format!("{title}, {sub}"))]);
-        if *m.selection.page() == Page::Advanced {
+        // The way to Setup is on the receiver's page.
+        if matches!(m.selection.page(), Page::Advanced | Page::Setup) {
             select = Some(r.clone());
         }
         let h = add(&heading("Controllers"), None, &mut targets);
@@ -909,9 +966,11 @@ impl Ui {
         *self.preview.borrow_mut() = None;
         // The new page's caption starts over.
         self.model.borrow_mut().caption.clear();
-        let (block, page, status, advanced) = {
+        let (on_setup, facts, block, page, status, advanced) = {
             let m = self.model.borrow();
             (
+                shows_setup(&m),
+                m.facts.clone(),
                 blocking(&m),
                 m.selection.page().clone(),
                 m.status.clone(),
@@ -921,6 +980,7 @@ impl Ui {
         // A blocking state replaces every page but an Advanced the person
         // opened (it says why).
         let (title, child): (String, gtk::Widget) = match (block, page, status) {
+            _ if on_setup => ("Driver setup".into(), self.setup_page(&facts)),
             (Some((title, text)), page, status) if page != Page::Advanced || !advanced => {
                 let body = gtk::Box::new(gtk::Orientation::Vertical, 24);
                 if let Some(command) = wording::command_in(&text) {
@@ -979,12 +1039,22 @@ impl Ui {
         // The same page again (a status refresh): keep focus and scroll.
         let same = {
             let mut m = self.model.borrow_mut();
-            let page = Some(m.selection.page().clone());
+            let page = if on_setup {
+                Page::Setup
+            } else {
+                m.selection.page().clone()
+            };
+            let page = Some(page);
             let same = m.built == page;
             m.built = page;
             same
         };
         self.content.set_title(&title);
+        if on_setup && !same {
+            // A narrow window shows the sidebar first, where nothing says
+            // what to do.
+            self.split.set_show_content(true);
+        }
         // A status page scrolls by itself.
         if !child.is::<adw::Clamp>() {
             self.holder.set_child(Some(&child));
@@ -1036,18 +1106,14 @@ impl Ui {
     fn status_page(self: &Rc<Self>, title: &str, text: &str, body: &gtk::Box) -> gtk::Widget {
         let details = named(pill("Receiver details", ""), "details");
         details.set_halign(gtk::Align::Center);
-        let me = Rc::downgrade(self);
-        details.connect_clicked(move |_| {
-            let Some(ui) = me.upgrade() else { return };
-            {
-                let m = &mut *ui.model.borrow_mut();
-                m.selection.open(Page::Advanced, m.status.as_ref());
-                // The page is the same, now opened by the person.
-                m.shown = None;
-            }
-            ui.refresh();
-        });
+        self.opens(&details, Page::Advanced);
         body.append(&details);
+        if self.model.borrow().link == Link::NoService {
+            let setup = named(pill("Driver setup", ""), "setup");
+            setup.set_halign(gtk::Align::Center);
+            self.opens(&setup, Page::Setup);
+            body.append(&setup);
+        }
         let picture = self.picture(&Pose::idle(""), 0.6);
         body.append(
             &adw::Clamp::builder()
@@ -1055,22 +1121,103 @@ impl Ui {
                 .child(&picture)
                 .build(),
         );
-        // The description is markup; the text and the driver's words are not.
-        let text = glib::markup_escape_text(text);
-        let mut marked = String::new();
-        for (at, part) in text.split('`').enumerate() {
-            if at % 2 == 1 {
-                marked.push_str(&format!("<tt>{part}</tt>"));
-            } else {
-                marked.push_str(part);
-            }
-        }
         adw::StatusPage::builder()
             .title(glib::markup_escape_text(title))
-            .description(marked)
+            .description(marked(text))
             .child(body)
             .build()
             .upcast()
+    }
+
+    fn opens(self: &Rc<Self>, button: &gtk::Button, page: Page) {
+        let me = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            let Some(ui) = me.upgrade() else { return };
+            {
+                let m = &mut *ui.model.borrow_mut();
+                m.selection.open(page.clone(), m.status.as_ref());
+                // The page can be the same, now opened by the person.
+                m.shown = None;
+            }
+            ui.refresh();
+        });
+    }
+
+    /// What is installed, which driver fits, and the commands to install it.
+    /// It changes nothing.
+    fn setup_page(self: &Rc<Self>, facts: &Facts) -> gtk::Widget {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        body.set_margin_top(24);
+        body.set_margin_bottom(24);
+        body.set_margin_start(12);
+        body.set_margin_end(12);
+        let group = |title: &str, text: &str| {
+            adw::PreferencesGroup::builder()
+                .title(glib::markup_escape_text(title))
+                .description(marked(text))
+                .build()
+        };
+        let advice = facts.advice();
+        let first = group(&advice.title, &advice.text);
+        if !advice.links.is_empty() {
+            first.add(&links(&advice.links));
+        }
+        body.append(&first);
+        for (at, step) in advice.steps.iter().enumerate() {
+            let g = group(&format!("{}. {}", at + 1, step.title), &step.text);
+            if !step.links.is_empty() {
+                g.add(&links(&step.links));
+            }
+            if let Some(command) = &step.command {
+                g.add(&self.command_card(command, &format!("copy-{at}"), &step.title));
+            }
+            body.append(&g);
+        }
+        let g = group("This computer", "");
+        for (title, value) in facts.computer() {
+            g.add(&text_row(title, &value));
+        }
+        body.append(&g);
+        let g = group("Installed drivers", "");
+        for (name, what, state) in facts.drivers() {
+            g.add(&text_row(&format!("{name}: {state}"), what));
+        }
+        body.append(&g);
+        let g = group("Other ways to connect a controller", "");
+        for (how, driver, link) in setup::OTHERS {
+            let row = text_row(how, driver);
+            if let Some(link) = link {
+                let button = gtk::LinkButton::with_label(link.url, link.label);
+                button.set_valign(gtk::Align::Center);
+                row.add_suffix(&named(button, link.label));
+            }
+            g.add(&row);
+        }
+        body.append(&g);
+        let details = named(pill("Receiver details", ""), "details");
+        details.set_halign(gtk::Align::Center);
+        self.opens(&details, Page::Advanced);
+        body.append(&details);
+        page(&body)
+    }
+
+    /// Commands over the whole width, with a button that copies them all.
+    fn command_card(self: &Rc<Self>, command: &str, name: &str, what: &str) -> gtk::Widget {
+        let card = self.command_box(command);
+        card.set_halign(gtk::Align::Fill);
+        card.set_margin_top(6);
+        if let Some(label) = card.first_child().and_downcast::<gtk::Label>() {
+            label.set_hexpand(true);
+            label.set_xalign(0.0);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        }
+        if let Some(copy) = card.last_child() {
+            copy.set_widget_name(&format!("rx-{name}"));
+            copy.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Copy the commands of: {what}"
+            ))]);
+        }
+        card
     }
 
     /// A command to run in a terminal, with a button that copies it.
@@ -1691,7 +1838,7 @@ impl Ui {
         }
         let Some(c) = (match m.selection.page() {
             Page::Controller(path) => m.status.as_ref().and_then(|s| s.controller_by_path(path)),
-            Page::Advanced => None,
+            Page::Advanced | Page::Setup => None,
         })
         .cloned() else {
             return;
@@ -2327,6 +2474,22 @@ impl Ui {
                 .build();
             body.append(&g);
         }
+        let g = adw::PreferencesGroup::new();
+        let row = adw::ActionRow::builder()
+            .title("Driver setup")
+            .subtitle("What is installed, and which driver fits this computer")
+            .build();
+        let open = named(
+            gtk::Button::builder()
+                .label("Open")
+                .valign(gtk::Align::Center)
+                .build(),
+            "setup",
+        );
+        self.opens(&open, Page::Setup);
+        row.add_suffix(&open);
+        g.add(&row);
+        body.append(&g);
         body.append(&self.diagnostics_group(m.exported.as_ref()));
         let g = adw::PreferencesGroup::builder().title("Event log").build();
         let log = gtk::Label::builder()
@@ -3081,6 +3244,59 @@ impl Ui {
     }
 }
 
+/// The setup page is open, or opens by itself: nobody answers and neither a
+/// driver nor a service of ours is installed. An installed one that does not
+/// run is usual while no receiver is plugged in.
+fn shows_setup(m: &Model) -> bool {
+    let page = m.selection.page();
+    let opened_advanced = *page == Page::Advanced && m.selection.advanced_opened();
+    *page == Page::Setup
+        || (m.link == Link::NoService && m.facts.nothing_installed() && !opened_advanced)
+}
+
+/// Text as markup, with what stands in backticks as code.
+fn marked(text: &str) -> String {
+    let mut marked = String::new();
+    for (at, part) in glib::markup_escape_text(text).split('`').enumerate() {
+        if at % 2 == 1 {
+            marked.push_str(&format!("<tt>{part}</tt>"));
+        } else {
+            marked.push_str(part);
+        }
+    }
+    marked
+}
+
+/// Links in a line that wraps.
+fn links(links: &[setup::Link]) -> gtk::Label {
+    let all: Vec<String> = links
+        .iter()
+        .map(|l| {
+            let (url, label) = (
+                glib::markup_escape_text(l.url),
+                glib::markup_escape_text(l.label),
+            );
+            format!("<a href=\"{url}\">{label}</a>")
+        })
+        .collect();
+    gtk::Label::builder()
+        .label(all.join("  ·  "))
+        .use_markup(true)
+        .wrap(true)
+        .xalign(0.0)
+        .build()
+}
+
+/// A row with a longer value below its title.
+fn text_row(title: &str, value: &str) -> adw::ActionRow {
+    adw::ActionRow::builder()
+        .use_markup(false)
+        .title(title)
+        .subtitle(value)
+        .subtitle_selectable(true)
+        .build()
+}
+
 /// Title and text of a state that blocks the controller pages.
 fn blocking(m: &Model) -> Option<(String, String)> {
     if let Some(problem) = m.link.problem() {
@@ -3357,6 +3573,14 @@ mod tests {
         asked
     }
 
+    /// A system that has ruxone-us.
+    fn installed() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ruxone-gui-root-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        std::fs::write(root.join("usr/bin/ruxone-usd"), "").unwrap();
+        root
+    }
+
     fn exports() -> PathBuf {
         std::env::temp_dir().join(format!("ruxone-gui-exports-{}", std::process::id()))
     }
@@ -3373,7 +3597,7 @@ mod tests {
     impl Ui {
         fn open_for_test(app: &adw::Application, bus: &TestBus, controllers: usize) -> Rc<Self> {
             let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
-            let ui = Self::open(app, client, asked(true), Some(exports()));
+            let ui = Self::open(app, client, asked(true), Some(exports()), installed());
             turn("the controllers", || {
                 let m = ui.model.borrow();
                 m.status
@@ -3589,7 +3813,7 @@ mod tests {
         let ready = scenario("ready").unwrap();
         let svc = FakeService::start(Some(&bus.address), ready, behaviour).unwrap();
         let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
-        let ui = Ui::open(app, client, asked(true), None);
+        let ui = Ui::open(app, client, asked(true), None, installed());
         turn("the first page", || ui.says("No controllers connected"));
         assert!(!ui.says("Channel"), "no receiver data at first");
         ui.widgets()
@@ -3823,7 +4047,7 @@ mod tests {
         let busy = scenario("busy").unwrap();
         let _svc = FakeService::start(Some(&bus.address), busy, Behaviour::default()).unwrap();
         let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
-        let ui = Ui::open(app, client, asked(true), None);
+        let ui = Ui::open(app, client, asked(true), None, installed());
         turn("the state", || ui.says("Receiver used by another driver"));
         ui.button("Copy").emit_clicked();
         assert_eq!(ui.toasted.borrow().last().unwrap(), "Command copied");
@@ -4119,7 +4343,7 @@ mod tests {
             asked: Asked,
         ) -> Rc<Self> {
             let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
-            let ui = Self::open(app, client, asked, None);
+            let ui = Self::open(app, client, asked, None, installed());
             turn("the state", || ui.says("Firmware needed"));
             rest(Duration::from_millis(200));
             ui
@@ -4725,6 +4949,63 @@ mod tests {
         ui.window.close();
     }
 
+    /// Without a service: setup by itself only on a computer without a driver
+    /// of ours, today's page with a way to it otherwise.
+    fn setup_opens_without_a_driver(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let root = std::env::temp_dir().join(format!("ruxone-gui-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["etc", "usr/bin", "sys/firmware", "proc/sys/kernel"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let os = "ID=fedora\nVERSION_ID=45\nPRETTY_NAME=\"Fedora <45>\"\n";
+        std::fs::write(root.join("etc/os-release"), os).unwrap();
+        std::fs::write(root.join("proc/sys/kernel/osrelease"), "7.3.10\n").unwrap();
+        let open = || {
+            let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+            Ui::open(app, client, asked(true), None, root.clone())
+        };
+        let ui = open();
+        // The name has what would be markup.
+        turn("the setup page", || {
+            ui.says("Install ruxone") && ui.says("Fedora <45>")
+        });
+        assert!(ui.says("No driver installed"));
+        assert!(!ui.says("The driver runs only while"));
+        ui.button("Copy").emit_clicked();
+        assert_eq!(ui.toasted.borrow().last().unwrap(), "Command copied");
+        assert!(ui.split.shows_content(), "also in a narrow window");
+        // Its row leads here; the details stay in reach, and the way back.
+        let row = |ui: &Ui| ui.nav.row_at_index(0).unwrap();
+        ui.nav.emit_by_name::<()>("row-activated", &[&row(&ui)]);
+        assert!(ui.says("Install ruxone"));
+        ui.button("Receiver details").emit_clicked();
+        turn("the receiver's page", || ui.says("Event log"));
+        ui.nav.emit_by_name::<()>("row-activated", &[&row(&ui)]);
+        turn("setup again", || ui.says("Install ruxone"));
+
+        // The driver gets installed while the page is open.
+        std::fs::write(root.join("usr/bin/ruxone-usd"), "").unwrap();
+        turn("today's page", || ui.says("The driver runs only while"));
+        assert!(ui.says("Driver not running"));
+        ui.button("Driver setup").emit_clicked();
+        turn("setup, opened", || ui.says("ruxone-us is installed"));
+        // It gives way to the first controller.
+        let two = scenario("two-pads").unwrap();
+        let _svc = FakeService::start(Some(&bus.address), two, Behaviour::default()).unwrap();
+        turn("the controllers", || {
+            !ui.says("ruxone-us is installed") && ui.model.borrow().status.is_some()
+        });
+        // Opened beside controllers, it stays.
+        ui.open_page(Page::Advanced);
+        ui.button("Open").emit_clicked();
+        turn("setup, opened", || ui.says("ruxone-us is installed"));
+        rest(Duration::from_millis(300));
+        assert!(ui.says("ruxone-us is installed"));
+        ui.window.close();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// One test: GTK belongs to the thread that started it.
     #[test]
     fn the_window_follows_the_feature_list() {
@@ -4758,6 +5039,7 @@ mod tests {
         rename_starts_in_the_field(&app);
         profiles_are_managed(&app);
         busy_receiver_shows_the_command(&app);
+        setup_opens_without_a_driver(&app);
         older_service(&app);
         versions_are_shown(&app);
         chatpad_asks_before_it_types(&app);

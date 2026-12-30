@@ -10,13 +10,15 @@ pub enum Page {
     /// A controller, by object path.
     Controller(String),
     Advanced,
+    /// What is installed, and how to install a driver.
+    Setup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selection {
     page: Page,
-    /// The person opened Advanced, so it stays; else it only stands in
-    /// while there is no controller.
+    /// The person opened Advanced or Setup, so it stays; else Advanced only
+    /// stands in while there is no controller.
     advanced: bool,
     /// It was opened while there was no controller, so the first one that
     /// connects takes its place.
@@ -42,14 +44,14 @@ impl Selection {
         &self.page
     }
 
-    /// Whether the person opened Advanced.
+    /// Whether the person opened Advanced (or Setup).
     pub fn advanced_opened(&self) -> bool {
         self.advanced
     }
 
-    /// Whether it was opened while there was no controller to show.
+    /// Whether Advanced was opened while there was no controller to show.
     pub fn stands_in(&self) -> bool {
-        self.advanced && self.waiting
+        self.advanced && self.waiting && self.page == Page::Advanced
     }
 
     /// The person left Advanced again.
@@ -59,7 +61,7 @@ impl Selection {
 
     /// The person opened `page`.
     pub fn open(&mut self, page: Page, status: Option<&Status>) {
-        self.advanced = page == Page::Advanced;
+        self.advanced = matches!(page, Page::Advanced | Page::Setup);
         self.waiting = status.is_none_or(|s| s.controllers().next().is_none());
         self.page = page;
         self.id = None;
