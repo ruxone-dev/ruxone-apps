@@ -600,3 +600,57 @@ fn begun_steps_stay_until_the_service_answers() {
     assert!(!begun.stands_in(&NoService), "installed, so no setup");
     assert_eq!(begun.advice(&facts), facts.advice());
 }
+
+/// The service answered before the installation was read, and went later.
+#[test]
+fn old_facts_begin_nothing() {
+    use crate::Link::{NoService, Up};
+    let r = Recorded::new("old", ARCH, "7.3.9-arch1-1");
+    let before = r.facts();
+    let mut begun = Begun::default();
+    begun.follow(&NoService, &before);
+    begun.follow(&Up, &before);
+    begun.follow(&NoService, &before);
+    assert!(!begun.stands_in(&NoService));
+    r.file("usr/bin/ruxone-usd", "");
+    begun.facts_read();
+    begun.follow(&NoService, &r.facts());
+    assert!(!begun.stands_in(&NoService));
+    // Removed: setup again, once that was read.
+    begun.facts_read();
+    begun.follow(&NoService, &before);
+    assert!(begun.stands_in(&NoService));
+}
+
+#[test]
+fn begun_follows_the_adapter_and_keeps_only_steps() {
+    use crate::Link::NoService;
+    let r = Recorded::new("later", ARCH, "7.3.9-arch1-1");
+    let mut begun = Begun::default();
+    begun.follow(&NoService, &r.facts());
+    r.file("usr/src/ruxone-0.2.0/dkms.conf", "");
+    r.receiver("02fe", None);
+    let advice = begun.advice(&r.facts());
+    assert_eq!(advice.title, "Install ruxone");
+    assert!(!advice.text.contains("is plugged in"), "{advice:#?}");
+
+    // "Keep xone" has no steps that could go on.
+    let r = Recorded::new("keep", ARCH, "7.3.9-arch1-1");
+    r.file("sys/module/xone_dongle/x", "");
+    let mut begun = Begun::default();
+    begun.follow(&NoService, &r.facts());
+    assert!(begun.stands_in(&NoService));
+    r.file("usr/bin/ruxone-usd", "");
+    begun.follow(&NoService, &r.facts());
+    assert!(!begun.stands_in(&NoService));
+    assert_eq!(begun.advice(&r.facts()).title, "ruxone-us is installed");
+}
+
+#[test]
+fn an_unbuilt_module_that_is_switched_off_says_so() {
+    let r = Recorded::new("offnb", ARCH, "7.3.9-arch1-1");
+    r.file("usr/src/ruxone-0.2.0/dkms.conf", "");
+    r.file("etc/modprobe.d/x.conf", "install ruxone /bin/false\n");
+    let text = r.facts().advice().text;
+    assert!(text.contains("/etc/modprobe.d/x.conf"), "{text}");
+}

@@ -137,7 +137,7 @@ struct Model {
     caption: String,
     /// The page was rebuilt for this status and selection (Advanced looks
     /// different when it was opened than when it stands in).
-    shown: Option<(Option<Status>, Link, Selection, Facts)>,
+    shown: Option<(Option<Status>, Link, Selection, Facts, Begun)>,
     /// The firmware installation started here.
     firmware: Option<Work>,
     /// The page the content shows now.
@@ -648,7 +648,9 @@ impl Ui {
                 }
                 Msg::Firmware(receiver, result) => self.firmware_done(&receiver, result),
                 Msg::Facts(facts) => {
-                    self.model.borrow_mut().facts = *facts;
+                    let m = &mut *self.model.borrow_mut();
+                    m.facts = *facts;
+                    m.begun.facts_read();
                     self.facts_at.set(Some(Instant::now()));
                 }
             }
@@ -813,6 +815,7 @@ impl Ui {
                 m.link.clone(),
                 m.selection.clone(),
                 m.facts.clone(),
+                m.begun.clone(),
             );
             if m.shown.as_ref() == Some(&now) {
                 return;
@@ -4998,7 +5001,7 @@ mod tests {
         turn("setup, opened", || ui.says("ruxone-us is installed"));
         // It gives way to the first controller.
         let two = scenario("two-pads").unwrap();
-        let _svc = FakeService::start(Some(&bus.address), two, Behaviour::default()).unwrap();
+        let svc = FakeService::start(Some(&bus.address), two, Behaviour::default()).unwrap();
         turn("the controllers", || {
             !ui.says("ruxone-us is installed") && ui.model.borrow().status.is_some()
         });
@@ -5008,6 +5011,24 @@ mod tests {
         turn("setup, opened", || ui.says("ruxone-us is installed"));
         rest(Duration::from_millis(300));
         assert!(ui.says("ruxone-us is installed"));
+        ui.window.close();
+
+        // Installed so fast that the app never read it before the service
+        // answered: when that goes, the install steps do not come back.
+        drop(svc);
+        std::fs::remove_file(root.join("usr/bin/ruxone-usd")).unwrap();
+        let ui = open();
+        turn("the setup page", || ui.says("Install ruxone"));
+        std::fs::write(root.join("usr/bin/ruxone-usd"), "").unwrap();
+        let two = scenario("two-pads").unwrap();
+        let svc = FakeService::start(Some(&bus.address), two, Behaviour::default()).unwrap();
+        turn("the controllers", || ui.model.borrow().status.is_some());
+        // As if read just before the installation.
+        ui.model.borrow_mut().facts.ruxone_us = setup::Service::Missing;
+        drop(svc);
+        turn("today's page", || ui.says("The driver runs only while"));
+        rest(FACTS_AGAIN * 2);
+        assert!(!ui.says("Install ruxone"));
         ui.window.close();
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -284,10 +284,15 @@ impl App {
             .or_else(|| status.receiver())
     }
 
-    /// What is installed was read.
-    pub fn set_facts(&mut self, facts: Facts) {
+    /// What is installed was read. Returns whether the page changes.
+    pub fn set_facts(&mut self, facts: Facts) -> bool {
+        let begun = self.begun.clone();
+        self.begun.facts_read();
         self.begun.follow(&self.link, &facts);
-        self.facts = Some(facts);
+        let facts = Some(facts);
+        let changed = self.facts != facts || self.begun != begun;
+        self.facts = facts;
+        changed
     }
 
     fn follow_setup(&mut self) {

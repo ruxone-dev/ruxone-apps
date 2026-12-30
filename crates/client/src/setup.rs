@@ -236,18 +236,38 @@ pub struct Advice {
     pub links: Vec<Link>,
 }
 
-/// The way to a driver that was begun. It stays on the page while the driver
-/// gets installed, as the steps after that still count, and ends when the
+/// The way to a driver that was begun. Its steps stay on the page while the
+/// driver gets installed, as those after that still count, and end when the
 /// driver's service answers.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Begun(Option<Advice>);
+pub struct Begun {
+    /// The computer as it was then.
+    from: Option<Facts>,
+    /// A service answered since the facts were read, so they may be from
+    /// before its installation.
+    old: bool,
+}
 
 impl Begun {
+    /// The facts for [`Self::follow`] were just read.
+    pub fn facts_read(&mut self) {
+        self.old = false;
+    }
+
     pub fn follow(&mut self, link: &crate::Link, facts: &Facts) {
         match link {
-            crate::Link::Up => self.0 = None,
+            crate::Link::Up => {
+                self.from = None;
+                self.old = true;
+            }
+            crate::Link::NoService if self.old => {}
             crate::Link::NoService if facts.nothing_installed() => {
-                self.0 = Some(facts.advice());
+                self.from = Some(facts.clone());
+            }
+            // Something got installed. Without steps, nothing is left to do
+            // of the old advice.
+            crate::Link::NoService => {
+                self.from.take_if(|from| from.advice().steps.is_empty());
             }
             _ => {}
         }
@@ -257,12 +277,20 @@ impl Begun {
     /// a driver nor a service of ours. An installed one that does not run is
     /// usual while no receiver is plugged in.
     pub fn stands_in(&self, link: &crate::Link) -> bool {
-        *link == crate::Link::NoService && self.0.is_some()
+        *link == crate::Link::NoService && self.from.is_some()
     }
 
     /// The steps begun, else what fits the computer as it is.
     pub fn advice(&self, facts: &Facts) -> Advice {
-        self.0.clone().unwrap_or_else(|| facts.advice())
+        let Some(from) = &self.from else {
+            return facts.advice();
+        };
+        // An adapter is often plugged in only later.
+        let now = Facts {
+            receivers: facts.receivers.clone(),
+            ..from.clone()
+        };
+        now.advice()
     }
 }
 
@@ -621,7 +649,14 @@ impl Facts {
                 self.kernel_unsupported(driver, &mut advice);
                 return advice;
             }
-            Module::NotBuilt => self.not_built(driver, &mut advice),
+            Module::NotBuilt => {
+                self.not_built(driver, &mut advice);
+                if let Some(file) = off {
+                    advice.text.push_str(&format!(
+                        " A line in {file} also keeps it from loading. Remove that line first."
+                    ));
+                }
+            }
             Module::Installed => {
                 advice.text = "It is not loaded.".into();
                 if let Some(file) = off {

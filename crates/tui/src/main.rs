@@ -164,9 +164,7 @@ fn run(
         }
         app.tick(Instant::now());
         if app.needs_facts() && facts_at.elapsed() >= FACTS_AGAIN {
-            let facts = Facts::read(Path::new("/"));
-            dirty |= app.facts.as_ref() != Some(&facts);
-            app.set_facts(facts);
+            dirty |= app.set_facts(Facts::read(Path::new("/")));
             facts_at = Instant::now();
         }
         if let Some(t) = app.input.as_mut() {
