@@ -17,8 +17,8 @@ pattern = '^version = "([^"]+)"$'
 # A new crate of this workspace adds its name. Not the crates of ruxone-us.
 [[version]]
 path = "Cargo.lock"
-pattern = '^name = "(?:ruxone-client|ruxone-fake-service|ruxone-gui|ruxone-notify|ruxone-tui|ruxonectl)"\nversion = "([^"]+)"$'
-count = 6
+pattern = '^name = "(?:ruxone-client|ruxone-fake-service|ruxone-gui|ruxone-notify|ruxone-setup|ruxone-tui|ruxonectl)"\nversion = "([^"]+)"$'
+count = 7
 
 [[version]]
 path = "packaging/arch/ruxone-apps/PKGBUILD"
