@@ -2023,7 +2023,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ruxone-client"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "enumflags2",
  "evdev",
@@ -2043,7 +2043,7 @@ dependencies = [
 
 [[package]]
 name = "ruxone-fake-service"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ruxone-ipc",
  "zbus",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "ruxone-gui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "ruxone-notify"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ruxone-client",
@@ -2089,7 +2089,7 @@ version = "0.1.0"
 
 [[package]]
 name = "ruxone-setup"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "blocking",
  "ruxone-client",
@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "ruxone-tui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "ruxonectl"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ruxone-client",

@@ -37,7 +37,7 @@ jobs:
           RUXONE_REQUIRE_DISPLAY: 1
         run: xvfb-run -a cargo test --locked --workspace
       # Each library built into the packages needs its licence text.
-      - run: ruxone-apps/scripts/crate-licenses.py ruxonectl ruxone-tui ruxone-notify ruxone-gui >/dev/null
+      - run: ruxone-apps/scripts/crate-licenses.py ruxonectl ruxone-tui ruxone-notify ruxone-gui ruxone-setup >/dev/null
 
   # One job, because GitHub bills each started minute of every job.
   text:
