@@ -76,9 +76,11 @@ The service refuses the rest, as `ruxoned` does. It adds `names` with `serial`, 
 
 ### Driver setup
 
-The page reads `/etc/os-release`, the running kernel, the EFI variables of Secure Boot, `/sys/bus/usb`, `/sys/module`, `modules.dep`, `/usr/src` and the service programs, all without root. It asks nobody on the network. When a distribution release or a kernel version changes what can be built, change `System` and the oldest kernels in `crates/client/src/setup.rs` together with ruxone.org. The test `commands_are_the_published_ones` compares the commands with `../ruxone-website` and `../ruxone-us` and is skipped without them, as in CI.
+The page reads `/etc/os-release`, the running kernel, the EFI variables of Secure Boot, `/sys/bus/usb`, `/sys/module`, `modules.dep`, `/usr/src` and the service programs, all without root. It asks nobody on the network. When a distribution release or a kernel version changes what can be built, change `System` and `supports_kernel` in `crates/client/src/setup.rs` together with ruxone.org. The test `commands_are_the_published_ones` compares the commands with `../ruxone-website` and `../ruxone-us` and is skipped without them, as in CI.
 
-On 2026-12-30 the page ran as an ordinary user in virtual machines with the kernels of Arch, Fedora 45, Ubuntu 26.04 and 26.10 and openSUSE Tumbleweed, without a driver and without a receiver, and on Fedora also with Secure Boot on. Each recommended the driver that ruxone.org names for it, or ruxone-us with Secure Boot. Other states, such as a receiver, an installed driver or two of them, were tested with recorded files only.
+The steps that the page began with stay until the service answers (`Begun`): the first install would otherwise take the other steps away.
+
+On 2026-12-30 the page ran as an ordinary user in virtual machines with the kernels of Arch, Debian testing, Fedora 45, Ubuntu 26.04 and 26.10 and openSUSE Tumbleweed, without a driver and without a receiver, and on Fedora also with Secure Boot on. Each recommended the driver that ruxone.org names for it, or ruxone-us with Secure Boot. Other states, such as a receiver, an installed driver or two of them, were tested with recorded files only.
 
 ## Checks
 

@@ -22,7 +22,7 @@ use ruxone_client::guide::GuideLights;
 use ruxone_client::input::InputTest;
 use ruxone_client::pairing;
 use ruxone_client::pose::Pose;
-use ruxone_client::setup::{self, Facts};
+use ruxone_client::setup::{self, Begun, Facts};
 use ruxone_client::wording::{self, now_us};
 use ruxone_client::{
     Bus, Client, ClientError, Controller, ControllerState, DEFAULT_PROFILE, Event, GuideLight,
@@ -117,6 +117,7 @@ struct LogLine {
 struct Model {
     /// What is installed on this computer.
     facts: Facts,
+    begun: Begun,
     status: Option<Status>,
     link: Link,
     selection: Selection,
@@ -511,6 +512,7 @@ impl Ui {
             tx,
             model: RefCell::new(Model {
                 facts: Facts::read(&root),
+                begun: Begun::default(),
                 status: None,
                 link: Link::Starting,
                 selection: Selection::default(),
@@ -805,6 +807,7 @@ impl Ui {
         {
             let m = &mut *self.model.borrow_mut();
             m.selection.follow(m.status.as_ref());
+            m.begun.follow(&m.link, &m.facts);
             let now = (
                 m.status.clone(),
                 m.link.clone(),
@@ -1157,7 +1160,7 @@ impl Ui {
                 .description(marked(text))
                 .build()
         };
-        let advice = facts.advice();
+        let advice = self.model.borrow().begun.advice(facts);
         let first = group(&advice.title, &advice.text);
         if !advice.links.is_empty() {
             first.add(&links(&advice.links));
@@ -3244,14 +3247,11 @@ impl Ui {
     }
 }
 
-/// The setup page is open, or opens by itself: nobody answers and neither a
-/// driver nor a service of ours is installed. An installed one that does not
-/// run is usual while no receiver is plugged in.
+/// The setup page is open, or opens by itself ([`Begun::stands_in`]).
 fn shows_setup(m: &Model) -> bool {
     let page = m.selection.page();
     let opened_advanced = *page == Page::Advanced && m.selection.advanced_opened();
-    *page == Page::Setup
-        || (m.link == Link::NoService && m.facts.nothing_installed() && !opened_advanced)
+    *page == Page::Setup || (m.begun.stands_in(&m.link) && !opened_advanced)
 }
 
 /// Text as markup, with what stands in backticks as code.
@@ -4986,8 +4986,14 @@ mod tests {
 
         // The driver gets installed while the page is open.
         std::fs::write(root.join("usr/bin/ruxone-usd"), "").unwrap();
+        // The other steps still count, so they stay.
+        turn("the driver to be seen", || ui.says("Driver not running"));
+        assert!(ui.says("Install ruxone") && ui.says("ruxone-us: Installed, not running"));
+        assert!(!ui.says("The driver runs only while"));
+        ui.window.close();
+        // The next start finds it installed.
+        let ui = open();
         turn("today's page", || ui.says("The driver runs only while"));
-        assert!(ui.says("Driver not running"));
         ui.button("Driver setup").emit_clicked();
         turn("setup, opened", || ui.says("ruxone-us is installed"));
         // It gives way to the first controller.

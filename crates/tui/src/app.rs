@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ruxone_client::setup::Facts;
+use ruxone_client::setup::{Advice, Begun, Facts};
 use ruxone_client::wording;
 use ruxone_client::{
     ClientError, Controller, ControllerState, Event, GuideLight, GuideLightSetting, Link, Receiver,
@@ -200,6 +200,8 @@ pub struct App {
     pub dialog: Option<Dialog>,
     /// What is installed on this computer; `None` before it is read.
     pub facts: Option<Facts>,
+    /// The steps that the setup page began with.
+    pub begun: Begun,
     /// The setup page was opened with `d`.
     pub setup_opened: bool,
     /// Lines scrolled down on the setup page.
@@ -249,6 +251,7 @@ impl App {
             selected: None,
             dialog: None,
             facts: None,
+            begun: Begun::default(),
             setup_opened: false,
             setup_scroll: 0,
             setup_overflow: Cell::new(0),
@@ -281,14 +284,28 @@ impl App {
             .or_else(|| status.receiver())
     }
 
+    /// What is installed was read.
+    pub fn set_facts(&mut self, facts: Facts) {
+        self.begun.follow(&self.link, &facts);
+        self.facts = Some(facts);
+    }
+
+    fn follow_setup(&mut self) {
+        if let Some(facts) = &self.facts {
+            self.begun.follow(&self.link, facts);
+        }
+    }
+
+    pub fn setup_advice(&self, facts: &Facts) -> Advice {
+        self.begun.advice(facts)
+    }
+
     /// What the setup page shows, while it is shown: opened with `d`, or by
     /// itself when nobody answers and neither a driver nor a service of ours
     /// is installed.
     pub fn setup(&self) -> Option<&Facts> {
         let facts = self.facts.as_ref()?;
-        let by_itself = self.link == Link::NoService
-            && self.view != View::Advanced
-            && facts.nothing_installed();
+        let by_itself = self.view != View::Advanced && self.begun.stands_in(&self.link);
         (self.setup_opened || by_itself).then_some(facts)
     }
 
@@ -388,6 +405,7 @@ impl App {
             }
         }
         self.status = status;
+        self.follow_setup();
         for event in events {
             self.record(event, time, now);
         }
@@ -414,6 +432,7 @@ impl App {
             self.preview = None;
         }
         self.link = link;
+        self.follow_setup();
     }
 
     fn record(&mut self, event: &Event, time: &str, now: Instant) {
@@ -1957,7 +1976,7 @@ pub(crate) mod tests {
         let now = Instant::now();
         app.on_events(&[], None, "t", now);
         assert!(app.setup().is_none(), "nothing read yet");
-        app.facts = Some(Facts::default());
+        app.set_facts(Facts::default());
         assert!(app.setup().is_some(), "by itself");
         app.setup_overflow.set(12);
         app.on_key(key(KeyCode::PageDown), now);

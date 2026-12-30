@@ -118,7 +118,7 @@ fn run(
     never_block(&input)?;
     let resized = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGWINCH, Arc::clone(&resized))?;
-    app.facts = Some(Facts::read(Path::new("/")));
+    app.set_facts(Facts::read(Path::new("/")));
     let mut facts_at = Instant::now();
     let mut last_draw = Instant::now() - Duration::from_secs(1);
     let mut dirty = true;
@@ -164,9 +164,9 @@ fn run(
         }
         app.tick(Instant::now());
         if app.needs_facts() && facts_at.elapsed() >= FACTS_AGAIN {
-            let facts = Some(Facts::read(Path::new("/")));
-            dirty |= facts != app.facts;
-            app.facts = facts;
+            let facts = Facts::read(Path::new("/"));
+            dirty |= app.facts.as_ref() != Some(&facts);
+            app.set_facts(facts);
             facts_at = Instant::now();
         }
         if let Some(t) = app.input.as_mut() {

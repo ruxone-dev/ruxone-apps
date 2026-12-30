@@ -507,3 +507,96 @@ fn commands_are_the_published_ones() {
     }
     assert!(compared > 50, "{compared}");
 }
+
+/// A driver of ours that cannot run is no reason to give up a working xone.
+#[test]
+fn xone_at_work_beats_an_idle_module() {
+    let kernel = "7.3.9-arch1-1";
+    let r = Recorded::new("idle", ARCH, kernel);
+    r.file("sys/module/xone_dongle/x", "");
+    r.receiver("02fe", Some("xone-dongle"));
+    r.file("usr/src/ruxone-0.1.0/dkms.conf", "");
+    let kept = |r: &Recorded| {
+        let advice = r.facts().advice();
+        assert_eq!(advice.title, "Keep xone if it works");
+        assert!(advice.steps.is_empty(), "{advice:#?}");
+        assert!(
+            advice
+                .text
+                .contains("ruxone is installed too, but not in use")
+        );
+    };
+    kept(&r);
+    r.file(
+        &format!("lib/modules/{kernel}/modules.dep"),
+        "updates/dkms/ruxone.ko.zst:\n",
+    );
+    r.file("etc/modprobe.d/x.conf", "install ruxone /bin/false\n");
+    kept(&r);
+}
+
+#[test]
+fn a_module_switched_off_gives_way_to_a_usable_one() {
+    let kernel = "7.3.9-arch1-1";
+    let r = Recorded::new("off", ARCH, kernel);
+    r.file(
+        &format!("lib/modules/{kernel}/modules.dep"),
+        "updates/dkms/ruxone.ko.zst:\nupdates/dkms/ruxone_c.ko.zst:\n",
+    );
+    r.file("etc/modprobe.d/x.conf", "install ruxone /bin/false\n");
+    assert_eq!(r.facts().advice().title, "ruxone-c is installed");
+    r.file(
+        "etc/modprobe.d/x.conf",
+        "install ruxone /bin/false\ninstall ruxone_c /bin/false\n",
+    );
+    let advice = r.facts().advice();
+    assert!(
+        advice.text.contains("/etc/modprobe.d/x.conf"),
+        "{advice:#?}"
+    );
+    assert!(!commands(&advice).contains("ruxoned"), "{advice:#?}");
+}
+
+/// 6.18 is supported by ruxone-c, 6.19 is not.
+#[test]
+fn the_kernel_between_is_not_supported() {
+    let r = Recorded::new("619", ARCH, "6.19.8-arch1-1");
+    assert_eq!(r.facts().advice().title, "Install ruxone-us");
+    let r = Recorded::new("619f", FEDORA_44, "6.19.8-200.fc44.x86_64");
+    r.file("usr/src/ruxone-c-0.2.0/dkms.conf", "");
+    let advice = r.facts().advice();
+    assert!(advice.text.contains("does not support the kernel"));
+    assert!(advice.steps.is_empty(), "no service for it: {advice:#?}");
+}
+
+#[test]
+fn a_build_for_secure_boot_restarts_once() {
+    let r = Recorded::new("sbuild", FEDORA_45, "7.3.10-200.fc45.x86_64");
+    r.file("usr/src/ruxone-0.2.0/dkms.conf", "");
+    r.file("usr/bin/ruxoned", "");
+    let again = |a: &Advice| a.steps.iter().any(|s| s.text.contains("restart again"));
+    assert!(again(&r.facts().advice()));
+    r.secure_boot(true);
+    let advice = r.facts().advice();
+    assert!(!again(&advice), "{advice:#?}");
+    assert!(commands(&advice).contains("mokutil"));
+}
+
+#[test]
+fn begun_steps_stay_until_the_service_answers() {
+    use crate::Link::{NoService, Up};
+    let r = Recorded::new("begun", ARCH, "7.3.9-arch1-1");
+    let mut begun = Begun::default();
+    begun.follow(&NoService, &r.facts());
+    assert!(begun.stands_in(&NoService) && !begun.stands_in(&Up));
+    let first = r.facts().advice();
+    r.file("usr/src/ruxone-0.2.0/dkms.conf", "");
+    let facts = r.facts();
+    begun.follow(&NoService, &facts);
+    assert_ne!(facts.advice(), first);
+    assert_eq!(begun.advice(&facts), first);
+    begun.follow(&Up, &facts);
+    begun.follow(&NoService, &facts);
+    assert!(!begun.stands_in(&NoService), "installed, so no setup");
+    assert_eq!(begun.advice(&facts), facts.advice());
+}

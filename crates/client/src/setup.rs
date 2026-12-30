@@ -14,9 +14,6 @@ use std::path::Path;
 const RECEIVERS: [&str; 4] = ["02e6", "02fe", "02f9", "091e"];
 /// Those that Linux's Wi-Fi driver `mt76x2u` takes.
 const WIFI_TAKES: [&str; 2] = ["02e6", "02fe"];
-/// The oldest kernels the two modules are built for.
-const RUXONE_KERNEL: (u32, u32) = (7, 2);
-const RUXONE_C_KERNEL: (u32, u32) = (6, 18);
 
 const TERMS: Link = Link {
     label: "Microsoft Terms of Use",
@@ -239,6 +236,36 @@ pub struct Advice {
     pub links: Vec<Link>,
 }
 
+/// The way to a driver that was begun. It stays on the page while the driver
+/// gets installed, as the steps after that still count, and ends when the
+/// driver's service answers.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Begun(Option<Advice>);
+
+impl Begun {
+    pub fn follow(&mut self, link: &crate::Link, facts: &Facts) {
+        match link {
+            crate::Link::Up => self.0 = None,
+            crate::Link::NoService if facts.nothing_installed() => {
+                self.0 = Some(facts.advice());
+            }
+            _ => {}
+        }
+    }
+
+    /// The setup page opens by itself: nobody answers, and there was neither
+    /// a driver nor a service of ours. An installed one that does not run is
+    /// usual while no receiver is plugged in.
+    pub fn stands_in(&self, link: &crate::Link) -> bool {
+        *link == crate::Link::NoService && self.0.is_some()
+    }
+
+    /// The steps begun, else what fits the computer as it is.
+    pub fn advice(&self, facts: &Facts) -> Advice {
+        self.0.clone().unwrap_or_else(|| facts.advice())
+    }
+}
+
 /// Drivers for the other ways to connect a controller, with a link to
 /// their own instructions where they need any.
 pub const OTHERS: [(&str, &str, Option<Link>); 3] = [
@@ -420,21 +447,26 @@ impl Facts {
         }
     }
 
-    fn kernel_at_least(&self, oldest: (u32, u32)) -> bool {
+    /// As `BUILD_EXCLUSIVE_KERNEL` in the drivers' `dkms.conf` has it.
+    fn supports_kernel(&self, driver: Driver) -> bool {
         let mut parts = self
             .kernel
             .split(|c: char| !c.is_ascii_digit())
             .map(|n| n.parse().unwrap_or(0));
-        (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= oldest
+        let kernel: (u32, u32) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        match driver {
+            Driver::Ruxone => kernel >= (7, 2) && !self.no_rust,
+            // 6.18 is a long-term kernel; 6.19 never got what is needed.
+            Driver::RuxoneC => kernel >= (7, 0) || kernel == (6, 18),
+            Driver::RuxoneUs => true,
+        }
     }
 
     /// The kernel module that this system can build, if any.
     fn module_for(&self) -> Option<Driver> {
         match self.system() {
-            System::Arch if self.kernel_at_least(RUXONE_KERNEL) && !self.no_rust => {
-                Some(Driver::Ruxone)
-            }
-            System::Arch if self.kernel_at_least(RUXONE_C_KERNEL) => Some(Driver::RuxoneC),
+            System::Arch if self.supports_kernel(Driver::Ruxone) => Some(Driver::Ruxone),
+            System::Arch if self.supports_kernel(Driver::RuxoneC) => Some(Driver::RuxoneC),
             // An older kernel there is one that was not updated yet, which
             // the steps begin with.
             System::Fedora | System::UbuntuRust => Some(Driver::Ruxone),
@@ -503,7 +535,10 @@ impl Facts {
         ]
         .into_iter()
         .filter(|(_, module)| *module != Module::Missing)
-        .max_by_key(|(driver, module)| (self.has_adapter(*driver), *module as u8))
+        .max_by_key(|(driver, module)| {
+            let on = self.off_file(*driver).is_none();
+            (self.has_adapter(*driver), on, *module as u8)
+        })
     }
 
     /// What to do on this computer.
@@ -523,14 +558,21 @@ impl Facts {
                 return self.userspace_advice(module);
             }
         }
-        if let Some((driver, module)) = module {
-            return self.module_advice(driver, module);
-        }
+        // One of ours that is not built or is switched off does not compete.
+        let idle = module.is_some_and(|(driver, module)| match module {
+            Module::NotBuilt => true,
+            Module::Installed => self.off_file(driver).is_some(),
+            Module::Loaded | Module::Missing => false,
+        });
+        let xone_at_work = self
+            .receivers
+            .iter()
+            .any(|r| r.driver.as_deref() == Some("xone-dongle"));
         if matches!(self.xone, Module::Installed | Module::Loaded)
-            && self.ruxoned == Service::Missing
+            && (idle || module.is_none() && (self.ruxoned == Service::Missing || xone_at_work))
         {
             let (driver, _) = self.choice();
-            return Advice {
+            let mut advice = Advice {
                 title: "Keep xone if it works".into(),
                 text: format!(
                     "xone is installed, and only one driver can use the adapter. If your \
@@ -541,6 +583,16 @@ impl Facts {
                 steps: Vec::new(),
                 links: vec![XONE, driver.changing(), driver.readme()],
             };
+            if let Some((driver, _)) = module {
+                advice.text.push_str(&format!(
+                    " {} is installed too, but not in use.",
+                    driver.name()
+                ));
+            }
+            return advice;
+        }
+        if let Some((driver, module)) = module {
+            return self.module_advice(driver, module);
         }
         self.new_driver()
     }
@@ -562,12 +614,17 @@ impl Facts {
             ..Advice::default()
         };
         let plugged = !self.receivers.is_empty();
+        let off = self.off_file(driver);
         let mut rival = false;
         match module {
+            Module::NotBuilt if !self.supports_kernel(driver) => {
+                self.kernel_unsupported(driver, &mut advice);
+                return advice;
+            }
             Module::NotBuilt => self.not_built(driver, &mut advice),
             Module::Installed => {
                 advice.text = "It is not loaded.".into();
-                if let Some(file) = self.off_file(driver) {
+                if let Some(file) = off {
                     advice.text.push_str(&format!(
                         " A line in {file} keeps it from loading. To use {name}, remove that \
                          line and restart the computer."
@@ -576,6 +633,12 @@ impl Facts {
                     advice
                         .text
                         .push_str(" That is normal while the adapter is not plugged in.");
+                    if self.secure_boot == Some(true) {
+                        advice.text.push_str(
+                            " With Secure Boot it loads only after you enrolled its certificate \
+                             once.",
+                        );
+                    }
                 } else if self.secure_boot == Some(false) {
                     advice.text.push_str(" Restart the computer.");
                 } else {
@@ -586,6 +649,9 @@ impl Facts {
             Module::Loaded | Module::Missing => {
                 if self.has_adapter(driver) {
                     advice.text = "It is loaded and has the adapter.".into();
+                    if self.ruxoned == Service::Running {
+                        advice.text.push_str(" There is nothing to do.");
+                    }
                 } else if plugged {
                     advice.text = "It is loaded, but it does not have the adapter. Restart the \
                                    computer."
@@ -607,17 +673,23 @@ impl Facts {
             );
             advice.links.push(driver.changing());
         }
-        if self.ruxoned == Service::Missing {
+        if off.is_some() {
+            // Not in use, so it needs no service.
+        } else if self.ruxoned == Service::Missing {
             advice
                 .text
                 .push_str(" The apps also need the small service ruxoned, which is not installed.");
             if self.ruxone_us != Service::Missing {
-                advice
-                    .text
-                    .push_str(" It takes the place of ruxone-us: uninstall that first.");
+                advice.text.push_str(
+                    " It takes the place of ruxone-us. A package of ruxone-us goes when you \
+                     install that of ruxoned; one you built from source, uninstall first.",
+                );
                 advice.links.push(Driver::RuxoneUs.readme());
             }
-            advice.steps.extend(self.add_ruxoned());
+            // Its package excludes those of xone.
+            if self.xone == Module::Missing {
+                advice.steps.extend(self.add_ruxoned());
+            }
         } else if self.ruxoned == Service::Installed && module == Module::Loaded {
             advice.text.push_str(
                 " The service ruxoned, which the apps need, is not running. Restart the computer. \
@@ -627,26 +699,23 @@ impl Facts {
         advice
     }
 
+    /// Its source is here, but DKMS skips the running kernel.
+    fn kernel_unsupported(&self, driver: Driver, advice: &mut Advice) {
+        advice.text = format!(
+            "It does not support the kernel that runs now, {}. Restart with a newer kernel if \
+             you have one, or change to another driver.",
+            self.kernel
+        );
+        let other = if driver == Driver::Ruxone && self.supports_kernel(Driver::RuxoneC) {
+            Driver::RuxoneC
+        } else {
+            Driver::RuxoneUs
+        };
+        advice.links.push(other.changing());
+    }
+
     /// Its source is here, but no module for the running kernel.
     fn not_built(&self, driver: Driver, advice: &mut Advice) {
-        let (oldest, no_rust) = match driver {
-            Driver::Ruxone => (RUXONE_KERNEL, self.no_rust),
-            _ => (RUXONE_C_KERNEL, false),
-        };
-        if !self.kernel_at_least(oldest) || no_rust {
-            advice.text = format!(
-                "It does not support the kernel that runs now, {}. Restart with a newer kernel if \
-                 you have one, or change to another driver.",
-                self.kernel
-            );
-            let other = if driver == Driver::Ruxone && self.kernel_at_least(RUXONE_C_KERNEL) {
-                Driver::RuxoneC
-            } else {
-                Driver::RuxoneUs
-            };
-            advice.links.push(other.changing());
-            return;
-        }
         advice.text = "It is not built for the kernel that runs now.".into();
         let kernel = self.kernel_word();
         let mut command = format!("sudo dkms autoinstall -k {kernel}");
@@ -655,6 +724,8 @@ impl Facts {
                 "sudo apt install linux-lib-rust-{kernel}\nsudo dpkg --configure -a\n{command}"
             );
         }
+        let enroll = self.secure_boot == Some(true);
+        let after = if enroll { "" } else { "Then restart again. " };
         advice.steps = vec![
             Step {
                 title: "Restart the computer".into(),
@@ -663,14 +734,14 @@ impl Facts {
             },
             Step {
                 title: "If that does not help, build it".into(),
-                text: "Then restart again. If the build fails, the instructions of the driver say \
-                       what to do."
-                    .into(),
+                text: format!(
+                    "{after}If the build fails, the instructions of the driver say what to do."
+                ),
                 command: Some(command),
                 ..Step::default()
             },
         ];
-        if self.secure_boot == Some(true) {
+        if enroll {
             advice.steps.push(self.enroll());
         }
     }
@@ -902,13 +973,22 @@ impl Facts {
         }
         steps.push(Step {
             title: "Download one file".into(),
-            text: format!("Into an empty folder: ruxone-us ending in {file}."),
-            links: vec![Driver::RuxoneUs.releases()],
+            text: format!(
+                "Into an empty folder: ruxone-us ending in {file}. If you built ruxoned from \
+                 source, remove it first."
+            ),
+            links: vec![
+                Driver::RuxoneUs.releases(),
+                Link {
+                    label: "About ruxoned",
+                    url: RUXONED_DOC,
+                },
+            ],
             command: None,
         });
         steps.push(Step {
             title: "Install the file".into(),
-            text: "In that folder. Say yes when it asks whether to remove ruxoned.".into(),
+            text: "In that folder. If it asks, let it remove ruxoned.".into(),
             links: Vec::new(),
             command: Some(command.into()),
         });

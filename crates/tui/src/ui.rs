@@ -12,7 +12,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
-use ruxone_client::setup::{self, Facts};
+use ruxone_client::setup::{self, Advice, Facts};
 use ruxone_client::wording::{self, now_us};
 use ruxone_client::{
     Controller, ControllerState, GuideLightSetting, Link, LiveSource, LiveView, ReceiverState,
@@ -363,13 +363,28 @@ fn wrapped_command(command: &str, width: usize) -> Vec<String> {
             }
             None => lines.push(word),
         }
+        // A word that is too long goes on in the next line, except in single
+        // quotes, where a shell keeps the backslash.
+        while let Some(line) = lines.last_mut()
+            && line.width() + 2 > width.max(8)
+            && line.is_ascii()
+            && !line.contains('\'')
+            && !line.contains(' ')
+        {
+            let rest = line.split_off(width.max(8) - 2);
+            if rest.is_empty() {
+                break;
+            }
+            line.push('\\');
+            lines.push(rest);
+        }
     }
     lines
 }
 
 /// The setup page: the text of the desktop app. Without a frame, so that the
 /// commands can be copied with the mouse.
-fn setup_lines(facts: &Facts, theme: Theme, width: usize) -> Vec<Line<'static>> {
+fn setup_lines(facts: &Facts, advice: &Advice, theme: Theme, width: usize) -> Vec<Line<'static>> {
     const IN: &str = "   ";
     let room = width.saturating_sub(IN.len()).max(10);
     let heading = |text: String| Line::styled(text, theme.accent().add_modifier(Modifier::BOLD));
@@ -387,7 +402,6 @@ fn setup_lines(facts: &Facts, theme: Theme, width: usize) -> Vec<Line<'static>> 
             }
         }
     };
-    let advice = facts.advice();
     lines.push(heading(format!(" {}", advice.title)));
     paragraph(&mut lines, &advice.text);
     links(&mut lines, &advice.links);
@@ -397,8 +411,11 @@ fn setup_lines(facts: &Facts, theme: Theme, width: usize) -> Vec<Line<'static>> 
         paragraph(&mut lines, &step.text);
         links(&mut lines, &step.links);
         for command in step.command.iter().flat_map(|c| c.lines()) {
+            // A word is only cut where no indent gets into it.
+            let long = command.split(' ').any(|w| w.width() + 2 > room);
+            let (indent, room) = if long { ("", width) } else { (IN, room) };
             for part in wrapped_command(command, room) {
-                lines.push(Line::styled(format!("{IN}{part}"), theme.key()));
+                lines.push(Line::styled(format!("{indent}{part}"), theme.key()));
             }
         }
     }
@@ -430,7 +447,12 @@ fn setup_lines(facts: &Facts, theme: Theme, width: usize) -> Vec<Line<'static>> 
 }
 
 fn draw_setup(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, facts: &Facts) {
-    let lines = setup_lines(facts, theme, usize::from(area.width).min(100));
+    let lines = setup_lines(
+        facts,
+        &app.setup_advice(facts),
+        theme,
+        usize::from(area.width).min(100),
+    );
     let over = lines.len().saturating_sub(usize::from(area.height));
     app.setup_overflow.set(over);
     let skip = u16::try_from(app.setup_scroll.min(over)).unwrap_or(u16::MAX);
@@ -1656,14 +1678,15 @@ fn key_line(app: &App, theme: Theme, narrow: bool, width: u16) -> Line<'static> 
             .as_ref()
             .is_some_and(|s| s.receivers.iter().any(|r| r.pairing));
         let mut v = Vec::new();
-        if pairing {
+        let setup = app.setup().is_some();
+        if pairing && !setup {
             v.push(("esc", "stop pairing"));
         }
-        if app.receiver_position().is_some() {
+        if app.receiver_position().is_some() && !setup {
             v.push(("tab", "next receiver"));
         }
         match app.view {
-            _ if app.setup().is_some() => {
+            _ if setup => {
                 if app.setup_overflow.get() > 0 {
                     v.push(("↑↓", "scroll"));
                 }
@@ -2444,8 +2467,17 @@ pub(crate) mod tests {
             // As a shell reads it.
             assert_eq!(lines.join("\n").replace("\\\n", ""), command);
         }
+        let clone = "git clone https://aur.archlinux.org/xone-dongle-firmware.git";
+        for width in [8, 20, 40, 52, 60] {
+            let lines = wrapped_command(clone, width);
+            assert!(
+                lines.iter().all(|l| l.width() <= width),
+                "{width}: {lines:?}"
+            );
+            assert_eq!(lines.join("\n").replace("\\\n", ""), clone);
+        }
         let mut app = App::new();
-        app.facts = Some(Facts::default());
+        app.set_facts(Facts::default());
         app.on_events(&[], None, "t", Instant::now());
         for (width, height) in [(100, 30), (60, 24), (40, 12), (12, 4), (1, 1)] {
             app.setup_scroll = 0;
