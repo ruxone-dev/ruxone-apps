@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2026-12-30)
+
+The strength of a response curve needs ruxone-us or ruxoned 0.3.0. The install button is for Fedora 44 and 45 and was tried in virtual machines only, not yet on a real computer. Of the driver setup, only what it shows on a computer with a driver was tried on real hardware. Measuring the deadzones and the strength of a curve were tried on one Arch Linux PC with the slim receiver, a Series S and an Xbox One.
+
+### Features
+
+- Show which driver fits this computer and the commands to install it (hardware-unverified) [797b467]
+- Measure where the sticks rest and suggest deadzones [bb6d811]
+- Install a driver with one button on Fedora (hardware-unverified) [242bb6b]
+- Set the strength of a stick's response curve [c89fd05]
+
+<!-- commits up to a954f3f412deb83ea6d5161620a27b105988d4ae -->
+
 ## 0.1.1 (2026-12-29)
 
 ### Fixes
