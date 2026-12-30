@@ -221,6 +221,18 @@ pub fn no_profiles(s: &Status, c: &Controller) -> Option<&'static str> {
     not_offered(s, features::PROFILES).or_else(|| no_kept_profiles(s, c))
 }
 
+/// Why no button of this controller can change its profile, if so.
+pub fn no_profile_button(s: &Status, c: &Controller) -> Option<&'static str> {
+    no_profiles(s, c).or_else(|| {
+        c.profile_button
+            .is_empty()
+            .then_some("this driver is too old for it")
+    })
+}
+
+/// What the profile button does.
+pub const PROFILE_BUTTON_HELP: &str = "Hold Guide and press it, also in a game. Games then get Guide a moment later than usual, and not at all when it changes the profile.";
+
 /// Why this controller's buttons cannot be remapped, if so.
 pub fn no_button_map(s: &Status, c: &Controller) -> Option<&'static str> {
     not_offered(s, features::BUTTON_MAP).or_else(|| no_kept_profiles(s, c))

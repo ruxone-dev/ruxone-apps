@@ -71,6 +71,7 @@ ruxonectl trigger-rumble couch on  # a game's rumble also plays on the triggers 
 ruxonectl chatpad couch on     # a Chatpad on this controller may type (off by default; read the note below)
 ruxonectl profile couch add Racing    # a second profile (input unchanged until remapped)
 ruxonectl profile couch use Racing    # switch; also `profile couch next`
+ruxonectl profile couch button view    # hold Guide and press View for the next profile (`off`: none)
 ruxonectl remap couch a=b b=a p1=x    # buttons of the active profile; `x=off` silences one
 ruxonectl remap couch --reset         # every button sends its own key again
 ruxonectl idle 30              # switch controllers off after 30 minutes without use (`never`: not at all)
@@ -147,7 +148,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 ## ruxone-controllers
 
 - **Driver setup:** shows your system, kernel, Secure Boot, the receiver and which drivers and services are installed. It recommends one driver and says why. On Fedora 44 and 45 it can install, change and remove a driver for you, after the administrator password. On other systems it changes nothing itself and gives the commands to copy. It opens by itself while no ruxone driver is installed; later it is under **Receiver** in the sidebar. For xone and xpadneo it links to their own instructions.
-- **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
+- **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. It shows what games get, so a remapped button or swapped sticks light up where games see them. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
 - **Pairing:** the window says when a controller has paired, or that none was found.
 - **Another driver has the receiver:** the app shows the command that unloads it, with a button to copy it.
 - **Receiver page:** also shows a warning of the driver about a receiver that is ready, such as a radio that seems to send nothing.

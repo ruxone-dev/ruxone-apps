@@ -1774,7 +1774,7 @@ impl Ui {
         body.append(&group);
         // Above everything that a profile keeps.
         if c.has_profiles() && s.offers(features::PROFILES) {
-            body.append(&self.profile_group(c));
+            body.append(&self.profile_group(s, c));
         }
         let preview = s.features.is_some() && s.offers(features::PREVIEW);
         if preview || c.has_tuning() || !c.input_device.is_empty() {
@@ -1790,7 +1790,7 @@ impl Ui {
     }
 
     /// The profile in use, and adding, renaming and removing profiles.
-    fn profile_group(self: &Rc<Self>, c: &Controller) -> adw::PreferencesGroup {
+    fn profile_group(self: &Rc<Self>, s: &Status, c: &Controller) -> adw::PreferencesGroup {
         let full = c.profiles.len() >= MAX_PROFILES;
         let mut about =
             "Each profile has its own stick, trigger, rumble strength and button settings."
@@ -1893,7 +1893,56 @@ impl Ui {
             });
         }
         group.add(&row);
+        group.add(&self.profile_button_row(s, c));
         group
+    }
+
+    /// Which button changes the profile while Guide is held.
+    fn profile_button_row(self: &Rc<Self>, s: &Status, c: &Controller) -> adw::ComboRow {
+        let elite = Pose::idle(&c.model).elite || PADDLES.contains(&c.profile_button.as_str());
+        let mut choices = vec![("off", "Off")];
+        choices.extend(
+            REMAP
+                .iter()
+                .filter(|(b, _)| *b != "guide" && (elite || !PADDLES.contains(b))),
+        );
+        let labels: Vec<&str> = choices.iter().map(|(_, l)| *l).collect();
+        let at = choices
+            .iter()
+            .position(|(b, _)| *b == c.profile_button)
+            .unwrap_or(0);
+        let row = named(
+            adw::ComboRow::builder()
+                .title("Next profile with Guide and")
+                .subtitle(wording::PROFILE_BUTTON_HELP)
+                .model(&gtk::StringList::new(&labels))
+                .selected(u32::try_from(at).unwrap_or(0))
+                .build(),
+            "profile-button",
+        );
+        if let Some(why) = wording::no_profile_button(s, c) {
+            row.set_sensitive(false);
+            row.set_subtitle(&wording::sentence(why));
+        } else if c.profiles.len() < 2 {
+            row.set_subtitle("Works once there is a second profile");
+        }
+        let me = Rc::downgrade(self);
+        let cc = c.clone();
+        row.connect_selected_notify(move |r| {
+            let Some(ui) = me.upgrade() else { return };
+            let at = usize::try_from(r.selected()).unwrap_or(0);
+            let Some(&(button, label)) = choices.get(at) else {
+                return;
+            };
+            let c = cc.clone();
+            ui.call(move |cl| {
+                cl.set_profile_button(&c, button).map(|()| match button {
+                    "off" => "No button changes the profile".to_owned(),
+                    _ => format!("Guide and {label} change to the next profile"),
+                })
+            });
+        });
+        row
     }
 
     /// Ask for the name of a new profile, or a new name for the profile
@@ -4333,6 +4382,19 @@ mod tests {
         has(&["Default", "Racing"], "Racing");
         turn("the page", || ui.says("in profile Racing"));
 
+        // View is the seventh button, after "Off".
+        let button = || {
+            let row = find("rx-profile-button").and_downcast::<adw::ComboRow>();
+            row.unwrap()
+        };
+        assert!(button().is_sensitive());
+        assert_eq!(button().selected(), 0);
+        button().set_selected(7);
+        turn("the profile button", || {
+            ui.selected().is_some_and(|c| c.profile_button == "view")
+        });
+        turn("the page", || button().selected() == 7);
+
         // A percentage set just before a switch stays in its profile.
         let deadzone = || ui.row("Deadzone").downcast::<adw::SpinRow>().unwrap();
         let switch = |at: u32| {
@@ -4449,8 +4511,9 @@ mod tests {
         let above = tab(gtk::DirectionType::TabBackward);
         assert!(above.is_some_and(|w| w != rumble));
         assert!(ui.says("What each button sends in profile Default"));
-        // Of the settings only the strength of the two curves and the swapped
-        // sticks came later.
+        // Of the settings only the profile button, the strength of the two
+        // curves and the swapped sticks came later.
+        assert!(!ui.row("Next profile with Guide and").is_sensitive());
         assert!(!ui.row("Curve strength").is_sensitive());
         assert!(!ui.row("Swap sticks").is_sensitive());
         let missing = ui.widgets().into_iter().filter_map(|w| {
@@ -4459,7 +4522,7 @@ mod tests {
         });
         assert_eq!(
             missing.collect::<Vec<_>>(),
-            ["This driver is too old for it"; 3]
+            ["This driver is too old for it"; 4]
         );
         assert!(log.called("PreviewInput"), "the preview is asked for");
         assert_eq!(log.refused(), []);

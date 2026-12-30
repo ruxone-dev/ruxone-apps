@@ -32,6 +32,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Driver setup, the install button (Fedora) | **Unverified** | **Unverified** | **Unverified** |
 | Live stick preview | `ruxone-tui`, `ruxone-controllers` | `ruxone-tui` | **Unverified** |
 | Profiles | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |
+| Changing the profile with Guide and a button | **Unverified** | **Unverified** | **Unverified** |
 | Button remapping | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |
 | Settings come back after a reconnect | Yes | Yes | Yes |
 | Switch idle controllers off | Service only | Service only | Service only |
