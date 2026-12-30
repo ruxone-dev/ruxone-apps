@@ -249,7 +249,11 @@ impl Machine for Fake {
             "/usr/sbin/modinfo" => ok = !self.no_build && !*self.unbuilt.lock().unwrap(),
             DKMS if args[0] == "install" => *self.unbuilt.lock().unwrap() = false,
             MODPROBE if args[0] == "-r" => {
+                assert!(args[1] == "mt76x2u", "its file may be gone");
                 let _ = fs::remove_dir_all(self.root.join("sys/module").join(args[1]));
+            }
+            RMMOD => {
+                let _ = fs::remove_dir_all(self.root.join("sys/module").join(args[0]));
             }
             MODPROBE => self.file(&format!("sys/module/{}/x", args[0]), ""),
             _ => {}
@@ -339,6 +343,10 @@ fn changing_takes_the_other_driver_along() {
     assert!(!f.has(MODPROBE_FILE), "ruxone does not need it");
     assert!(f.ran("--action=remove ruxone-firmware ruxone-us --action=install"));
     assert!(!f.ran("allowerasing"));
+    // Its module is still loaded, though its files are gone.
+    assert!(f.has("sys/module/ruxone"));
+    assert_eq!(f.install(&f.order(Driver::RuxoneUs)).phase, Phase::PlugIn);
+    assert!(!f.has("sys/module/ruxone"));
 }
 
 #[test]

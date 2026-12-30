@@ -17,6 +17,8 @@ const DNF: &str = "/usr/bin/dnf";
 const RPM: &str = "/usr/bin/rpm";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const MODPROBE: &str = "/usr/sbin/modprobe";
+/// Not `modprobe -r`: that needs the file, which left with the package.
+const RMMOD: &str = "/usr/sbin/rmmod";
 const DKMS: &str = "/usr/sbin/dkms";
 const SERVICE_SETUP: &str = "/usr/lib/ruxone-us/service-setup";
 const RESUME_UNIT: &str = "ruxone-setup-resume.service";
@@ -586,7 +588,7 @@ impl Job<'_> {
         let own = module(driver);
         for other in ["ruxone", "ruxone_c", "xone_dongle"] {
             if Some(other) != own && self.loaded(other) {
-                let _ = self.machine.run(MODPROBE, &["-r", other]);
+                let _ = self.machine.run(RMMOD, &[other]);
             }
         }
         // It may have the receiver.
@@ -684,7 +686,7 @@ impl Job<'_> {
         let Some(module) = module(driver).filter(|m| self.loaded(m)) else {
             return Ok(Phase::Removed);
         };
-        let _ = self.machine.run(MODPROBE, &["-r", module]);
+        let _ = self.machine.run(RMMOD, &[module]);
         Ok(if self.loaded(module) {
             Phase::Restart
         } else {
