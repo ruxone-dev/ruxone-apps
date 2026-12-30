@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2026-12-30)
+
+The strength of a response curve needs ruxone-us or ruxoned 0.3.0. The install button is for Fedora 44 and 45. What is marked hardware-unverified was tried with simulated devices only.
+
+### Features
+
+- Show which driver fits this computer and the commands to install it (hardware-unverified) [797b467]
+- Measure where the sticks rest and suggest deadzones (hardware-unverified) [bb6d811]
+- Install a driver with one button on Fedora (hardware-unverified) [242bb6b]
+- Set the strength of a stick's response curve (hardware-unverified) [c89fd05]
+
+<!-- commits up to a954f3f412deb83ea6d5161620a27b105988d4ae -->
+
 ## 0.1.1 (2026-12-29)
 
 ### Fixes
