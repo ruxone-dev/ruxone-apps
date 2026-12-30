@@ -70,6 +70,8 @@ The service refuses the rest, as `ruxoned` does. It adds `names` with `serial`, 
 
 `ruxone-fake-service --idle-power-off 20` has an idle time that was fixed when the driver was started, so the apps only show it. The fake service never switches a controller off by itself.
 
+`ruxone-fake-service --resting` has two worn sticks that move for 3 s and rest for 9 s, to try measuring the deadzones. Without it the sticks never rest.
+
 `ruxone-fake-service versions` has interface 1.15 and one controller with an old firmware, a hardware version and a link without encryption. It accepts every change and makes none.
 
 `ruxone-fake-service cycle` steps the receiver through every state; `RUXONE_FAKE_INPUT=/dev/input/eventN` gives the fake controllers an input device for the Test view.

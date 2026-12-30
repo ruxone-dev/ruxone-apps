@@ -25,10 +25,11 @@ use ruxone_client::pose::Pose;
 use ruxone_client::wording::{self, now_us};
 use ruxone_client::{
     Bus, Client, ClientError, Controller, ControllerState, DEFAULT_PROFILE, Event, GuideLight,
-    GuideLightSetting, Link, LiveSource, LiveView, MAX_PROFILES, Receiver as Rcv, Setting, Status,
-    Stick, StickPreview, TuneValue, features, idle,
+    GuideLightSetting, Link, LiveSource, LiveView, MAX_PROFILES, Receiver as Rcv, RestStep,
+    Setting, Status, Stick, StickPreview, TuneValue, features, idle,
 };
 
+use crate::deadzone::{self, Measuring};
 use crate::drawing;
 use crate::firmware::{self, Asked, Work};
 use crate::select::{Page, Selection};
@@ -260,6 +261,8 @@ pub struct Ui {
     live: RefCell<Option<Live>>,
     preview: RefCell<Option<PreviewWidgets>>,
     pairing: RefCell<Option<Pairing>>,
+    /// The open measurement of the deadzones.
+    measuring: RefCell<Option<Measuring>>,
     /// The open question about the firmware, and its receiver.
     firmware: RefCell<Option<(String, adw::AlertDialog)>>,
     firmware_asked: Asked,
@@ -512,6 +515,7 @@ impl Ui {
             live: RefCell::new(None),
             preview: RefCell::new(None),
             pairing: RefCell::new(None),
+            measuring: RefCell::new(None),
             firmware: RefCell::new(None),
             firmware_asked: asked,
             firmware_wanted: Cell::new(None),
@@ -643,6 +647,7 @@ impl Ui {
         self.paint_live();
         self.paint_preview();
         self.update_pairing();
+        self.update_measuring();
         self.update_firmware();
         self.finish_closing();
     }
@@ -1396,7 +1401,7 @@ impl Ui {
         }
         let preview = s.features.is_some() && s.offers(features::PREVIEW);
         if preview || c.has_tuning() || !c.input_device.is_empty() {
-            body.append(&self.preview_group());
+            body.append(&self.preview_group(s, c));
         }
         for g in self.tuning_groups(s, c) {
             body.append(&g);
@@ -1612,7 +1617,7 @@ impl Ui {
 
     /// The live stick preview: where each stick is pushed
     /// and where games get it with the settings below. Painted each tick.
-    fn preview_group(&self) -> adw::PreferencesGroup {
+    fn preview_group(self: &Rc<Self>, s: &Status, c: &Controller) -> adw::PreferencesGroup {
         let group = named(
             adw::PreferencesGroup::builder()
                 .title(wording::live_group_title(&LiveSource::Starting))
@@ -1644,6 +1649,28 @@ impl Ui {
         inner.append(&note);
         card.append(&inner);
         group.add(&card);
+        // What the driver lacks, the settings below say.
+        if s.offers(features::TUNING) && s.offers(features::PREVIEW) && c.has_tuning() {
+            let why = wording::no_measuring(s, c);
+            let measure = gtk::Button::builder()
+                .label("Measure deadzones…")
+                .tooltip_text(why.map_or_else(
+                    || "See where the sticks rest and set the deadzones to match".into(),
+                    wording::sentence,
+                ))
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .sensitive(why.is_none())
+                .build();
+            let me = Rc::downgrade(self);
+            let path = c.path.clone();
+            measure.connect_clicked(move |_| {
+                if let Some(ui) = me.upgrade() {
+                    ui.measure(&path);
+                }
+            });
+            group.set_header_suffix(Some(&named(measure, "measure-deadzones")));
+        }
         *self.preview.borrow_mut() = Some(PreviewWidgets {
             picture,
             note,
@@ -1772,6 +1799,94 @@ impl Ui {
         w.group.set_title(wording::live_group_title(&live.source));
         w.note.set_label(&wording::live_note(&live.source));
         w.drawn = Some((live, sides));
+    }
+
+    /// Measure where the sticks of the controller at `path` rest.
+    fn measure(self: &Rc<Self>, path: &str) {
+        if self.measuring.borrow().is_some() {
+            return;
+        }
+        let label = {
+            let m = self.model.borrow();
+            let Some(s) = m.status.as_ref() else { return };
+            let Some(c) = s.controller_by_path(path) else {
+                return;
+            };
+            let preview = m.preview.as_ref().filter(|p| p.controller == path);
+            if let Some(why) = wording::cannot_measure(s, c, preview) {
+                drop(m);
+                self.toast_result(&format!("Cannot measure: {why}"), false);
+                return;
+            }
+            if let Some(p) = preview {
+                p.measure_rest();
+            }
+            wording::controller_label(c)
+        };
+        let me = Rc::downgrade(self);
+        let measuring = Measuring::new(path, &label, move |answer| {
+            let Some(ui) = me.upgrade() else { return };
+            let Some(m) = ui.measuring.borrow_mut().take() else {
+                return;
+            };
+            match answer {
+                "set" => ui.set_deadzones(&m.controller),
+                "again" => ui.measure(&m.controller),
+                _ => {}
+            }
+        });
+        measuring.dialog.present(Some(&self.window));
+        *self.measuring.borrow_mut() = Some(measuring);
+        self.update_measuring();
+    }
+
+    /// How far the measurement for `path` is; `None`: its live input ended.
+    fn rest_step(&self, path: &str) -> Option<RestStep> {
+        let m = self.model.borrow();
+        m.preview.as_ref().filter(|p| p.controller == path)?.rest()
+    }
+
+    fn update_measuring(&self) {
+        let measuring = self.measuring.borrow();
+        let Some(open) = measuring.as_ref() else {
+            return;
+        };
+        let path = &open.controller;
+        let now = {
+            let m = self.model.borrow();
+            let c = m.status.as_ref().and_then(|s| s.controller_by_path(path));
+            c.map(|c| self.tune.borrow().tuning(c))
+        };
+        open.show(now.map_or(deadzone::View::Gone, |now| {
+            deadzone::View::Step(self.rest_step(path), Box::new(now))
+        }));
+    }
+
+    /// Set the deadzones the finished measurement for `path` suggests.
+    fn set_deadzones(self: &Rc<Self>, path: &str) {
+        let Some(RestStep::Done(n)) = self.rest_step(path) else {
+            self.toast_result("The live input ended. No deadzone was set.", false);
+            return;
+        };
+        if self.tune.borrow().leaving(path, Instant::now()) {
+            self.toast_result("The profile is still being changed", false);
+            return;
+        }
+        {
+            let mut m = self.model.borrow_mut();
+            let Some(c) = m.status.as_ref().and_then(|s| s.controller_by_path(path)) else {
+                return;
+            };
+            let mut edits = self.tune.borrow_mut();
+            for (s, v) in n.changes(&edits.tuning(c)) {
+                edits.want(path, s, v);
+            }
+            // The rows show them.
+            m.shown = None;
+        }
+        self.refresh();
+        self.tune_holding.borrow_mut().remove(path);
+        self.send_waiting_tuning();
     }
 
     /// Sticks, triggers and rumble strength (interface 1.8), one group
@@ -3321,8 +3436,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use ruxone_client::{PreviewState, ReceiverState};
     use ruxone_fake_service::{
-        Behaviour, CallLog, FakeService, FixedService, Installer, Kernel, TestBus, Versions,
-        scenario,
+        Behaviour, CallLog, FakeService, FixedService, Installer, Kernel, Sticks, TestBus,
+        Versions, scenario,
     };
 
     use super::*;
@@ -4000,6 +4115,66 @@ mod tests {
         turn("the note", || ui.says("the link is not encrypted"));
         svc.update(|s| s.controllers[0].authenticated = true);
         turn("the note to go", || !ui.says("the link is not encrypted"));
+        ui.window.close();
+    }
+
+    fn deadzones_are_measured(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let sticks = |left_x, right_y| Behaviour {
+            sticks: Sticks::At(ruxone_fake_service::RawSticks {
+                left_x,
+                right_y,
+                ..Default::default()
+            }),
+            ..Behaviour::default()
+        };
+        let svc = FakeService::start(
+            Some(&bus.address),
+            scenario("two-pads").unwrap(),
+            sticks(0, 0),
+        )
+        .unwrap();
+        let ui = Ui::open_for_test(app, &bus, 2);
+        let can_set = || {
+            let m = ui.measuring.borrow();
+            m.as_ref().unwrap().dialog.is_response_enabled("set")
+        };
+        let kept = || {
+            let c = ui.selected().unwrap();
+            [Setting::LeftInner, Setting::RightInner].map(|s| c.tuning.get(s))
+        };
+        turn("the button", || {
+            ui.widgets()
+                .iter()
+                .any(|w| w.widget_name() == "rx-measure-deadzones" && w.is_sensitive())
+        });
+        ui.button("Measure deadzones…").emit_clicked();
+        turn("the first step", || ui.says("Push both sticks far out"));
+        assert!(!can_set());
+        svc.set_behaviour(sticks(30000, 30000));
+        turn("both moved", || ui.says("Let go of both sticks"));
+        // 6.1 % and 1.5 % from the centre.
+        svc.set_behaviour(sticks(-2000, 500));
+        turn("the time", || ui.says("Do not touch the sticks"));
+        assert!(!can_set());
+        turn("the result", || ui.says("Left stick: 0 % → 10 %"));
+        assert!(ui.says("Right stick: 0 % → 5 %"));
+        assert!(can_set());
+        assert_eq!(kept(), [TuneValue::Percent(0); 2], "only once confirmed");
+        ui.button("Set deadzones").emit_clicked();
+        let set = [TuneValue::Percent(10), TuneValue::Percent(5)];
+        turn("the deadzones", || kept() == set);
+        assert!(ui.measuring.borrow().is_none());
+        assert!((ui.tune_rows.borrow()[&Setting::LeftInner].value() - 10.0).abs() < 0.1);
+
+        // The controller goes away: nothing can be set.
+        ui.button("Measure deadzones…").emit_clicked();
+        turn("the first step", || ui.says("Push both sticks far out"));
+        svc.update(|s| s.controllers.clear());
+        turn("its end", || ui.says("The controller went away."));
+        assert!(!can_set());
+        ui.button("Cancel").emit_clicked();
+        turn("the dialog to close", || ui.measuring.borrow().is_none());
         ui.window.close();
     }
 
@@ -4760,6 +4935,7 @@ mod tests {
         busy_receiver_shows_the_command(&app);
         older_service(&app);
         versions_are_shown(&app);
+        deadzones_are_measured(&app);
         chatpad_asks_before_it_types(&app);
         encryption_can_come_later(&app);
         ready_with_a_warning(&app);

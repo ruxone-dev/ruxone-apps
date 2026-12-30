@@ -112,6 +112,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 | `↑` `↓` | Select a controller; in Tune, a setting |
 | `←` `→` | In Tune, change the setting (`H` `L`: by 1 %) |
 | `0`, `u` | In Tune, back to the default; undo |
+| `m` | In Tune, measure where the sticks rest and set the deadzones to match |
 | `tab` | Next receiver, when there are several |
 | `p`, `esc` | Start pairing on the shown receiver; stop it |
 | `i` | Identify: the controller rumbles and its Guide light blinks for 3 s |
@@ -129,6 +130,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 | `?`, `q` | Show the keys; quit |
 
 - **Overview and Test** light up the drawing of the selected controller while you use it, each trigger from its middle outwards as far as you pull it; Test also shows the numbers.
+- **Measuring the deadzones:** push both sticks far out once and let go, then leave them alone for five seconds. The program suggests a deadzone for each stick, 3 points above the farthest it saw, and sets them when you press `enter`; `u` takes that back. A deadzone already set does not disturb the measurement. It needs a driver that offers `PreviewInput`.
 - **Greyed-out keys:** the running driver cannot do that. Pressing one says why.
 - **Changing wake** needs an administrator. Without a polkit agent in the session the program says so; `sudo ruxonectl wake on` or `off` works instead.
 - **Over SSH** you see the status. Pairing, renaming, tuning, the idle time, tests and disconnecting need an administrator there: without a polkit agent in the session, use `sudo ruxonectl`. The input test reads the controller's `/dev/input/eventN`, which the active local user may do; remote users need the `input` group.
@@ -144,6 +146,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 - **Another driver has the receiver:** the app shows the command that unloads it, with a button to copy it.
 - **Receiver page:** also shows a warning of the driver about a receiver that is ready, such as a radio that seems to send nothing.
 - **Stick preview:** shows where the stick is and where games get it. With a driver that does not offer `PreviewInput`, it shows only where games get it.
+- **Measure deadzones…** beside the stick preview, does the same as `m` in `ruxone-tui` and shows the old and the new values before you set them.
 - **Idle controllers:** open **Receiver** in the sidebar; **Switch off idle controllers** is at the top. It offers 5 minutes to 4 hours and never; `ruxonectl idle` sets any other time.
 - **Greyed-out rows:** the running driver cannot do that. One line says why.
 - **Look:** light and dark. The accent is orange, or the system's where libadwaita 1.6 or newer and the desktop offer one.

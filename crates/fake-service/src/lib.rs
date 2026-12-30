@@ -27,15 +27,13 @@ use ruxone_ipc::server::{Authorization, Config, Handle, KernelFeatures, Server, 
 use ruxone_ipc::trigger_rumble::TriggerRumble;
 use ruxone_ipc::tuning::TuningStore;
 use ruxone_ipc::wake::WakeSetting;
-use ruxone_ipc::{
-    ControllerInfo, ControllerState, IdInfo, RawSticks, ReceiverInfo, ReceiverState, Snapshot,
-};
+use ruxone_ipc::{ControllerInfo, ControllerState, IdInfo, ReceiverInfo, ReceiverState, Snapshot};
 use zbus::blocking::connection::Builder;
 
 pub use calls::{Call, CallLog};
 pub use fixed::{FixedService, Versions};
-/// What [`FakeService::commands`] lists.
-pub use ruxone_ipc::Command;
+/// What [`FakeService::commands`] lists, and what [`Sticks::At`] shows.
+pub use ruxone_ipc::{Command, RawSticks};
 
 /// A private bus (`dbus-daemon`) for one test, stopped on drop.
 pub struct TestBus {
@@ -157,6 +155,29 @@ pub struct Behaviour {
     /// The idle time as fixed on the driver's command line, in minutes;
     /// `None`: clients can change it. Read when the service starts.
     pub idle_fixed: Option<u32>,
+    /// What the preview shows.
+    pub sticks: Sticks,
+}
+
+/// The sticks and triggers of every controller, for the preview.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Sticks {
+    /// [`demo_sticks`]: always on the move.
+    #[default]
+    Moving,
+    /// [`resting_sticks`]: moved now and then, else at rest.
+    Resting,
+    At(RawSticks),
+}
+
+impl Sticks {
+    fn at(self, t: f64) -> RawSticks {
+        match self {
+            Sticks::Moving => demo_sticks(t),
+            Sticks::Resting => resting_sticks(t),
+            Sticks::At(raw) => raw,
+        }
+    }
 }
 
 /// Stands in for `ruxone-firmware@.service`: downloads and writes nothing.
@@ -404,12 +425,12 @@ impl FakeService {
                             });
                             if last_preview.elapsed() >= PREVIEW_GAP {
                                 last_preview = Instant::now();
-                                let t = started.elapsed().as_secs_f64();
+                                let raw = b.behaviour.sticks.at(started.elapsed().as_secs_f64());
                                 for c in &b.snapshot.controllers {
                                     if c.state == ControllerState::Connected
                                         && handle.preview_wanted(c.key)
                                     {
-                                        handle.preview(c.key, demo_sticks(t));
+                                        handle.preview(c.key, raw);
                                     }
                                 }
                             }
@@ -661,6 +682,31 @@ pub fn demo_sticks(t: f64) -> RawSticks {
         right_y: axis((t * 1.6).cos() * 0.35),
         left_trigger: pull((t * 0.9).sin()),
         right_trigger: pull((t * 0.9 + std::f64::consts::PI).sin()),
+    }
+}
+
+/// Made-up worn sticks at `t` seconds: moved for 3 s, then at rest for 9 s,
+/// a little off the centre and never quite still.
+#[allow(clippy::cast_possible_truncation)]
+pub fn resting_sticks(t: f64) -> RawSticks {
+    let axis = |v: f64| (v * 32767.0).round() as i32;
+    let turn = t % 12.0;
+    if turn < 3.0 {
+        let reach = (turn * std::f64::consts::FRAC_PI_3).sin();
+        return RawSticks {
+            left_x: axis((t * 4.0).cos() * reach),
+            left_y: axis((t * 4.0).sin() * reach),
+            right_x: axis((t * 3.0).sin() * reach),
+            right_y: axis((t * 3.0).cos() * reach),
+            ..RawSticks::default()
+        };
+    }
+    RawSticks {
+        left_x: axis(0.052 + 0.004 * (t * 23.0).sin()),
+        left_y: axis(-0.031 + 0.003 * (t * 17.0).cos()),
+        right_x: axis(0.011),
+        right_y: axis(0.009 + 0.002 * (t * 19.0).sin()),
+        ..RawSticks::default()
     }
 }
 

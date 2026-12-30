@@ -8,11 +8,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ruxone_ipc::{ControllerState, NAME_MAX_CHARS, ReceiverState, features};
 
 use crate::client::{GuideLight, GuideLightSetting};
+use crate::deadzone::{RestStep, Suggestion};
 use crate::error::ClientError;
 use crate::events::Event;
 use crate::known_firmware;
 use crate::model::{Controller, Receiver, Status};
-use crate::tuning::Setting;
+use crate::preview::{PreviewState, StickPreview};
+use crate::tuning::{Setting, Tuning};
 
 /// Whether the Guide button wakes the PC; `None` when the driver cannot say.
 pub fn controller_wake(s: &Status) -> Option<&'static str> {
@@ -107,6 +109,67 @@ pub fn no_tuning(s: &Status, c: &Controller) -> Option<&'static str> {
 /// own.
 pub fn no_tuning_of(s: &Status, c: &Controller, setting: Setting) -> Option<&'static str> {
     no_tuning(s, c).or_else(|| setting_not_offered(s, setting))
+}
+
+/// Why the deadzones of this controller cannot be measured, if so.
+pub fn no_measuring(s: &Status, c: &Controller) -> Option<&'static str> {
+    no_tuning(s, c)
+        .or_else(|| not_offered(s, features::PREVIEW))
+        .or_else(|| {
+            (c.state() != Some(ControllerState::Connected)).then_some("it is not connected yet")
+        })
+}
+
+/// [`no_measuring`], and what stands in the way of its `preview` now.
+pub fn cannot_measure(
+    s: &Status,
+    c: &Controller,
+    preview: Option<&StickPreview>,
+) -> Option<String> {
+    if let Some(why) = no_measuring(s, c) {
+        return Some(why.into());
+    }
+    match preview.map(StickPreview::state) {
+        Some(PreviewState::Live) => None,
+        Some(PreviewState::Unsupported(why) | PreviewState::Failed(why)) => Some(why),
+        Some(PreviewState::Starting) | None => Some("its live input is not there yet".into()),
+    }
+}
+
+/// What to do now while the deadzones are measured; `None` for the step:
+/// the live input ended.
+pub fn rest_text(step: Option<RestStep>) -> String {
+    match step {
+        None => "The live input of the controller ended. Measure again.".into(),
+        Some(RestStep::Move { left, right }) => {
+            let which = match (left, right) {
+                (false, true) => "the left stick",
+                (true, false) => "the right stick",
+                _ => "both sticks",
+            };
+            format!("Push {which} far out in any direction, then let go.")
+        }
+        Some(RestStep::LetGo) => {
+            "Let go of both sticks. If nobody touches them, one is too worn for a deadzone.".into()
+        }
+        Some(RestStep::Watching(_)) => "Do not touch the sticks for a few seconds.".into(),
+        Some(RestStep::Done(n)) if n.unusual() => {
+            "More than usual. If you touched a stick, measure again.".into()
+        }
+        Some(RestStep::Done(_)) => "Each stick then rests inside its deadzone.".into(),
+    }
+}
+
+/// "Left stick: 0 % → 8 %", "Right stick: stays at 5 %".
+pub fn suggested_deadzones(n: Suggestion, now: &Tuning) -> [String; 2] {
+    [
+        ("Left stick", Setting::LeftInner, n.left),
+        ("Right stick", Setting::RightInner, n.right),
+    ]
+    .map(|(name, s, new)| match now.get(s).percent() {
+        Some(old) if old == new => format!("{name}: stays at {new} %"),
+        old => format!("{name}: {} % → {new} %", old.unwrap_or(0)),
+    })
 }
 
 /// [`not_offered`] for one tuning setting, whatever the controller.

@@ -6,6 +6,7 @@
 //! wording every app shows.
 
 mod client;
+pub mod deadzone;
 pub mod desktop;
 pub mod diagnostics;
 pub mod edits;
@@ -27,6 +28,7 @@ pub mod tuning;
 pub mod wording;
 
 pub use client::{Bus, Client, GuideLight, GuideLightSetting, Watcher};
+pub use deadzone::{RestStep, Suggestion};
 pub use error::ClientError;
 pub use events::Event;
 pub use follow::Link;

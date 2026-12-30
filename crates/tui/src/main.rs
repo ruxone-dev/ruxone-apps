@@ -165,6 +165,7 @@ fn run(
         if let Some(p) = app.preview.as_mut() {
             dirty |= p.poll();
         }
+        dirty |= app.measuring();
         if app.quit || stop.load(Ordering::Relaxed) {
             break;
         }
