@@ -15,6 +15,9 @@ use zbus::zvariant::{OwnedValue, Value as ZValue};
 
 use crate::model::Props;
 
+/// The interface minor version that has the strength of a curve.
+pub const CURVE_STRENGTH_SINCE: u32 = 18;
+
 /// A stick's response curve after the deadzones.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -125,10 +128,12 @@ pub enum Setting {
     LeftInner,
     LeftOuter,
     LeftCurve,
+    LeftCurveStrength,
     LeftInvertY,
     RightInner,
     RightOuter,
     RightCurve,
+    RightCurveStrength,
     RightInvertY,
     LeftTriggerStart,
     LeftTriggerEnd,
@@ -138,14 +143,16 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 13] = [
+    pub const ALL: [Setting; 15] = [
         Setting::LeftInner,
         Setting::LeftOuter,
         Setting::LeftCurve,
+        Setting::LeftCurveStrength,
         Setting::LeftInvertY,
         Setting::RightInner,
         Setting::RightOuter,
         Setting::RightCurve,
+        Setting::RightCurveStrength,
         Setting::RightInvertY,
         Setting::LeftTriggerStart,
         Setting::LeftTriggerEnd,
@@ -160,10 +167,12 @@ impl Setting {
             Setting::LeftInner => "left-inner",
             Setting::LeftOuter => "left-outer",
             Setting::LeftCurve => "left-curve",
+            Setting::LeftCurveStrength => "left-curve-strength",
             Setting::LeftInvertY => "left-invert-y",
             Setting::RightInner => "right-inner",
             Setting::RightOuter => "right-outer",
             Setting::RightCurve => "right-curve",
+            Setting::RightCurveStrength => "right-curve-strength",
             Setting::RightInvertY => "right-invert-y",
             Setting::LeftTriggerStart => "left-trigger-start",
             Setting::LeftTriggerEnd => "left-trigger-end",
@@ -207,8 +216,10 @@ impl Setting {
     pub fn group(self) -> Group {
         use Setting::*;
         match self {
-            LeftInner | LeftOuter | LeftCurve | LeftInvertY => Group::LeftStick,
-            RightInner | RightOuter | RightCurve | RightInvertY => Group::RightStick,
+            LeftInner | LeftOuter | LeftCurve | LeftCurveStrength | LeftInvertY => Group::LeftStick,
+            RightInner | RightOuter | RightCurve | RightCurveStrength | RightInvertY => {
+                Group::RightStick
+            }
             _ => Group::Triggers,
         }
     }
@@ -220,6 +231,7 @@ impl Setting {
             LeftInner | RightInner => "Deadzone",
             LeftOuter | RightOuter => "Outer edge",
             LeftCurve | RightCurve => "Response curve",
+            LeftCurveStrength | RightCurveStrength => "Curve strength",
             LeftInvertY | RightInvertY => "Invert Y",
             LeftTriggerStart => "Left trigger start",
             LeftTriggerEnd => "Left trigger end",
@@ -236,6 +248,9 @@ impl Setting {
             LeftInner | RightInner => "Closer to the centre than this reads as centred",
             LeftOuter | RightOuter => "From here on the stick reads as fully pushed",
             LeftCurve | RightCurve => "How quickly the stick reaches full speed",
+            LeftCurveStrength | RightCurveStrength => {
+                "How strong the curve is; no effect with Linear"
+            }
             LeftInvertY | RightInvertY => "Up reads as down",
             LeftTriggerStart | RightTriggerStart => "Travel ignored at the start of the pull",
             LeftTriggerEnd | RightTriggerEnd => "From here on the trigger reads as fully pulled",
@@ -247,9 +262,8 @@ impl Setting {
         use Setting::*;
         match self {
             LeftInner | RightInner | LeftTriggerStart | RightTriggerStart => TuneValue::Percent(0),
-            LeftOuter | RightOuter | LeftTriggerEnd | RightTriggerEnd | Rumble => {
-                TuneValue::Percent(100)
-            }
+            LeftOuter | RightOuter | LeftCurveStrength | RightCurveStrength | LeftTriggerEnd
+            | RightTriggerEnd | Rumble => TuneValue::Percent(100),
             LeftCurve | RightCurve => TuneValue::Curve(Curve::Linear),
             LeftInvertY | RightInvertY => TuneValue::Switch(false),
         }
@@ -261,9 +275,18 @@ impl Setting {
         match self {
             LeftInner | RightInner | LeftTriggerStart | RightTriggerStart => Some((0, 50)),
             LeftOuter | RightOuter | LeftTriggerEnd | RightTriggerEnd => Some((50, 100)),
-            Rumble => Some((0, 100)),
+            LeftCurveStrength | RightCurveStrength | Rumble => Some((0, 100)),
             _ => None,
         }
+    }
+
+    /// Whether it came with [`CURVE_STRENGTH_SINCE`]. An older service
+    /// always uses the full curve, which is the default.
+    pub(crate) fn is_curve_strength(self) -> bool {
+        matches!(
+            self,
+            Setting::LeftCurveStrength | Setting::RightCurveStrength
+        )
     }
 
     fn is_curve(self) -> bool {
@@ -427,6 +450,11 @@ mod tests {
         assert_eq!(t.get(Setting::RightOuter), TuneValue::Percent(100));
         assert_eq!(t.get(Setting::Rumble), TuneValue::Percent(100));
         assert_eq!(t.get(Setting::LeftCurve), TuneValue::Curve(Curve::Linear));
+        assert_eq!(
+            t.get(Setting::LeftCurveStrength),
+            TuneValue::Percent(100),
+            "the full curve, as before there was a strength"
+        );
         assert_eq!(t.get(Setting::RightInvertY), TuneValue::Switch(false));
         assert!(t.is_default());
         assert_eq!(

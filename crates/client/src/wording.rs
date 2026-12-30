@@ -14,7 +14,7 @@ use crate::events::Event;
 use crate::known_firmware;
 use crate::model::{Controller, Receiver, Status};
 use crate::preview::{PreviewState, StickPreview};
-use crate::tuning::{Setting, Tuning};
+use crate::tuning::{CURVE_STRENGTH_SINCE, Setting, Tuning};
 
 /// Whether the Guide button wakes the PC; `None` when the driver cannot say.
 pub fn controller_wake(s: &Status) -> Option<&'static str> {
@@ -176,6 +176,9 @@ pub fn suggested_deadzones(n: Suggestion, now: &Tuning) -> [String; 2] {
 pub fn setting_not_offered(s: &Status, setting: Setting) -> Option<&'static str> {
     not_offered(s, features::TUNING).or_else(|| match setting {
         Setting::Rumble => not_offered(s, features::RUMBLE_STRENGTH),
+        _ if setting.is_curve_strength() && s.minor_version() < CURVE_STRENGTH_SINCE => {
+            Some("this driver is too old for it")
+        }
         _ => None,
     })
 }
@@ -1324,6 +1327,15 @@ mod tests {
         assert!(no_tuning(&s, &c).is_none());
         assert!(no_tuning_of(&s, &c, Setting::LeftInner).is_none());
         assert!(no_tuning_of(&s, &c, Setting::Rumble).is_some());
+        // The strength of a curve came later than the curves.
+        let strength = Setting::RightCurveStrength;
+        assert!(no_tuning_of(&s, &c, Setting::RightCurve).is_none());
+        assert!(no_tuning_of(&s, &c, strength).is_some());
+        let newer = Status {
+            interface_version: "1.18".into(),
+            ..s
+        };
+        assert!(no_tuning_of(&newer, &c, strength).is_none());
         // Trigger rumble is kept per controller: it needs the serial too.
         let s = without(features::SERIAL);
         assert_eq!(no_trigger_rumble(&s, &c), not_offered(&s, features::SERIAL));

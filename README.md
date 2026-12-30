@@ -64,6 +64,7 @@ If it says that no driver service is running, plug in the receiver: the installe
 ruxonectl pair -r receiver1    # with several receivers: choose one (status shows them)
 ruxonectl disconnect couch     # turn it off
 ruxonectl tune couch left-inner=15 rumble=70  # deadzone and rumble strength, in percent
+ruxonectl tune couch right-curve=smooth right-curve-strength=40  # a weaker curve
 ruxonectl tune couch --reset   # tuning of the active profile and Guide light back to default
 ruxonectl trigger-rumble couch on  # a game's rumble also plays on the triggers (off by default)
 ruxonectl chatpad couch on     # a Chatpad on this controller may type (off by default; read the note below)
@@ -133,13 +134,14 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 - **Driver setup** opens by itself while no ruxone driver is installed. It has the same text as [in the desktop app](#ruxone-controllers).
 - **Overview and Test** light up the drawing of the selected controller while you use it, each trigger from its middle outwards as far as you pull it; Test also shows the numbers.
 - **Measuring the deadzones:** push both sticks far out once and let go, then leave them alone for five seconds. The program suggests a deadzone for each stick, 3 points above the farthest it saw, and sets them when you press `enter`; `u` takes that back. A deadzone already set does not disturb the measurement. It needs a driver that offers `PreviewInput`.
+- **Response curve:** Smooth is finer near the centre, Aggressive quicker. **Curve strength** sets how much of it applies: 100 % is the full curve, 0 % the same as Linear. With Linear it has no effect.
 - **Greyed-out keys:** the running driver cannot do that. Pressing one says why.
 - **Changing wake** needs an administrator. Without a polkit agent in the session the program says so; `sudo ruxonectl wake on` or `off` works instead.
 - **Over SSH** you see the status. Pairing, renaming, tuning, the idle time, tests and disconnecting need an administrator there: without a polkit agent in the session, use `sudo ruxonectl`. The input test reads the controller's `/dev/input/eventN`, which the active local user may do; remote users need the `input` group.
 - **Diagnostics** go to `$XDG_STATE_HOME/ruxone/` (default `~/.local/state/ruxone/`), without MAC addresses, serial numbers, controller IDs or names.
 - **Colours:** the accent is orange, in 24 bits with `COLORTERM=truecolor` and otherwise from the 256 colours, and darker on a light background (`COLORFGBG`). The rest uses the terminal's 16 colours. `NO_COLOR` turns colours off.
 - **Small terminals:** below 80 columns it uses one column and a compact drawing.
-- **Older drivers:** battery and Guide light need interface 1.2, the wake setting 1.3, identify 1.11, the idle time 1.13, the note about a link without encryption 1.14, the full firmware version and the hardware version 1.15. With an older one they are hidden or greyed out; the firmware version then has two numbers.
+- **Older drivers:** battery and Guide light need interface 1.2, the wake setting 1.3, identify 1.11, the idle time 1.13, the note about a link without encryption 1.14, the full firmware version and the hardware version 1.15, the strength of a curve 1.18. With an older one they are hidden or greyed out; the firmware version then has two numbers.
 
 ## ruxone-controllers
 

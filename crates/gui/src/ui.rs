@@ -4444,7 +4444,16 @@ mod tests {
         let above = tab(gtk::DirectionType::TabBackward);
         assert!(above.is_some_and(|w| w != rumble));
         assert!(ui.says("What each button sends in profile Default"));
-        assert!(!ui.says("This driver"), "nothing is missing");
+        // Of the settings only the strength of the two curves came later.
+        assert!(!ui.row("Curve strength").is_sensitive());
+        let missing = ui.widgets().into_iter().filter_map(|w| {
+            let label = w.downcast::<gtk::Label>().ok()?.label();
+            label.contains("This driver").then_some(label)
+        });
+        assert_eq!(
+            missing.collect::<Vec<_>>(),
+            ["This driver is too old for it"; 2]
+        );
         assert!(log.called("PreviewInput"), "the preview is asked for");
         assert_eq!(log.refused(), []);
         assert_eq!(*ui.toasted.borrow(), [""; 0]);
