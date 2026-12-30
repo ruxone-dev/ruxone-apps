@@ -117,7 +117,8 @@ enum Cmd {
         controller: String,
         /// KEY=VALUE pairs; keys: left-inner right-inner (0-50),
         /// left-outer right-outer (50-100), left-curve right-curve
-        /// (linear, smooth, aggressive), left-invert-y right-invert-y (on,
+        /// (linear, smooth, aggressive), left-curve-strength
+        /// right-curve-strength (0-100, no effect with linear), left-invert-y right-invert-y (on,
         /// off), left-trigger-start right-trigger-start (0-50),
         /// left-trigger-end right-trigger-end (50-100), rumble (0-100).
         pairs: Vec<String>,

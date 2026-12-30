@@ -88,17 +88,19 @@ pub fn unit(x: i32, y: i32) -> (f64, f64) {
 /// Where the driver puts a stick with these settings (`get` reads a
 /// setting, e.g. a change not yet saved): the driver's own arithmetic.
 pub fn shape_stick(get: impl Fn(Setting) -> TuneValue, s: Stick, x: i16, y: i16) -> (i32, i32) {
-    let [inner, outer, curve, invert] = match s {
+    let [inner, outer, curve, strength, invert] = match s {
         Stick::Left => [
             Setting::LeftInner,
             Setting::LeftOuter,
             Setting::LeftCurve,
+            Setting::LeftCurveStrength,
             Setting::LeftInvertY,
         ],
         Stick::Right => [
             Setting::RightInner,
             Setting::RightOuter,
             Setting::RightCurve,
+            Setting::RightCurveStrength,
             Setting::RightInvertY,
         ],
     };
@@ -111,6 +113,7 @@ pub fn shape_stick(get: impl Fn(Setting) -> TuneValue, s: Stick, x: i16, y: i16)
             TuneValue::Curve(Curve::Aggressive) => DriverCurve::Aggressive,
             _ => DriverCurve::Linear,
         },
+        curve_strength: pct(strength, 100).min(100),
         invert_y: matches!(get(invert), TuneValue::Switch(true)),
     };
     // Keep a valid pair even while a change of the other end is in flight.
@@ -542,6 +545,16 @@ mod tests {
         assert_eq!(shape_stick(tuned, Stick::Left, 3000, 3000), (0, -1));
         // Full deflection stays full.
         assert_eq!(shape_stick(tuned, Stick::Left, 32767, 0), (32767, -1));
+        // A curve at half strength is half way between the line and the curve.
+        let curved = |strength| {
+            move |s: Setting| match s {
+                Setting::RightCurve => TuneValue::Curve(Curve::Smooth),
+                Setting::RightCurveStrength => TuneValue::Percent(strength),
+                other => other.default_value(),
+            }
+        };
+        let right = |strength| shape_stick(curved(strength), Stick::Right, 16384, 0).0;
+        assert_eq!([right(0), right(50), right(100)], [16384, 12288, 8192]);
         // The right stick keeps its defaults.
         assert_eq!(shape_stick(tuned, Stick::Right, 3000, 3000), (3000, 3000));
         let trig = |s: Setting| match s {

@@ -548,6 +548,7 @@ fn tuning_is_read_changed_and_reset() {
             &[
                 (Setting::LeftInner, TuneValue::Percent(15)),
                 (Setting::RightCurve, TuneValue::Curve(Curve::Smooth)),
+                (Setting::RightCurveStrength, TuneValue::Percent(35)),
                 (Setting::LeftInvertY, TuneValue::Switch(true)),
                 (Setting::Rumble, TuneValue::Percent(70)),
             ],
@@ -557,6 +558,7 @@ fn tuning_is_read_changed_and_reset() {
         let t = &s.controller_by_path(&c.path).unwrap().tuning;
         t.get(Setting::LeftInner) == TuneValue::Percent(15)
             && t.get(Setting::RightCurve) == TuneValue::Curve(Curve::Smooth)
+            && t.get(Setting::RightCurveStrength) == TuneValue::Percent(35)
             && t.get(Setting::LeftInvertY) == TuneValue::Switch(true)
             && t.get(Setting::Rumble) == TuneValue::Percent(70)
     });

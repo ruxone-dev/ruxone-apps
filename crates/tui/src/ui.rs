@@ -1109,9 +1109,8 @@ fn draw_tune(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, narrow: boo
         spans.extend(value);
         lines.push(Line::from(spans));
     }
-    lines.push(Line::raw(""));
     let chosen_off = app.tune_row_off(rows[at]);
-    lines.push(match no_tuning {
+    let note = match no_tuning {
         _ if rows[at] == TuneRow::GuideLight && chosen_off.is_some() => Line::styled(
             format!(" {}.", wording::sentence(chosen_off.unwrap_or_default())),
             theme.dim(),
@@ -1123,11 +1122,22 @@ fn draw_tune(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, narrow: boo
         Some(why) => Line::styled(format!(" Cannot tune: {why}."), theme.dim()),
         None if app.tune.waiting(&c.path) => Line::styled(" Saving…", theme.dim()),
         None => Line::styled(" Saved for this controller.", theme.dim()),
-    });
+    };
     let block = theme.panel(format!("Tune · {}", wording::controller_title(c)), true);
-    let height = usize::from(block.inner(left).height.max(1));
+    let inner = block.inner(left);
+    f.render_widget(block, left);
+    // The note stays in sight where the rows have to scroll.
+    let below = u16::try_from(lines.len() + 1).unwrap_or(u16::MAX);
+    let [list, foot, _] = Layout::vertical([
+        Constraint::Length(below.min(inner.height.saturating_sub(1))),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    let height = usize::from(list.height.max(1));
     let scroll = u16::try_from(chosen_line.saturating_sub(height - 1)).unwrap_or(0);
-    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block), left);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), list);
+    f.render_widget(note, foot);
     if right.width > 0 && right.height > 0 {
         draw_tune_about(f, theme, right, app, c, rows[at]);
     }
@@ -2219,8 +2229,45 @@ pub(crate) mod tests {
         let app = up(vec![pad(1, "Desk", "connected")]);
         let mut app = app;
         app.view = View::Tune;
-        let none = render(&app, 100, 26);
-        assert!(none.contains("Cannot tune"), "{none}");
+        for (width, height) in [(100, 26), (80, 24)] {
+            let none = render(&app, width, height);
+            assert!(none.contains("Cannot tune"), "{none}");
+        }
+    }
+
+    #[test]
+    fn curve_strength_on_a_small_terminal() {
+        use ruxone_client::{Setting, TuneValue};
+        let mut c = pad(1, "Desk", "connected");
+        c.tuning
+            .values
+            .insert(Setting::LeftCurveStrength, TuneValue::Percent(35));
+        let mut app = up(vec![c]);
+        app.view = View::Tune;
+        let rows = TuneRow::all();
+        let strength = TuneRow::Setting(Setting::LeftCurveStrength);
+        let mut with = |version: &str, row: usize| {
+            app.tune_row = row;
+            if let Some(s) = app.status.as_mut() {
+                s.interface_version = version.into();
+            }
+            render(&app, 80, 24)
+        };
+        let at = rows.iter().position(|r| *r == strength).unwrap_or(0);
+        let new = with("1.18", at);
+        assert!(new.contains("▸ Curve strength"), "{new}");
+        assert!(new.contains(" 35 %"), "{new}");
+        assert!(new.contains("Saved for this controller"), "{new}");
+        // The last row and the note are both in sight.
+        let last = with("1.18", rows.len() - 1);
+        assert!(last.contains("▸ Guide light"), "{last}");
+        assert!(last.contains("Saved for this controller"), "{last}");
+        let old = with("1.17", at);
+        assert!(!old.contains(" 35 %"), "{old}");
+        assert!(
+            old.contains("Cannot tune this: this driver is too old"),
+            "{old}"
+        );
     }
 
     #[test]
