@@ -17,6 +17,7 @@ pub mod guide;
 pub mod idle;
 #[cfg(feature = "input")]
 pub mod input;
+pub mod installation;
 pub mod installer;
 pub mod known_firmware;
 pub mod model;
