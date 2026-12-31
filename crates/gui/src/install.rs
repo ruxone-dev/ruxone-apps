@@ -1,127 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The install button of the setup page: what it offers, the summary before
-//! the password, and how far the root helper `ruxone-setup` is. Nothing here
-//! has rights; the helper checks everything again.
-
-use std::time::{Duration, Instant};
+//! The question that the install button of the setup page asks before the
+//! password. What it says, and how far the root helper `ruxone-setup` is, comes
+//! from `ruxone_client::installation`.
 
 use adw::prelude::*;
 use gtk::glib;
-use ruxone_client::installer::{Phase, Preview, Progress};
+pub use ruxone_client::installation::{Agreed, Work};
+use ruxone_client::installation::{Consent, WIFI_STOPS, consents, summary};
+use ruxone_client::installer::Preview;
 use ruxone_client::setup::Driver;
 
 use crate::firmware;
 
-/// How often a running installation is asked for.
-const AGAIN: Duration = Duration::from_secs(1);
-
-/// What the app knows about the helper.
-#[derive(Debug, Default)]
-pub struct Work {
-    /// The bus can start the helper; `None` until that was asked.
-    pub available: Option<bool>,
-    progress: Option<Progress>,
-    /// A call is on its way: a button would only ask twice.
-    pub calling: bool,
-    asked: Option<Instant>,
-}
-
-impl Work {
-    /// Ask the helper now? While it works, and once at the start: an
-    /// installation goes on when the app is closed.
-    pub fn due(&self) -> bool {
-        match self.available {
-            None => true,
-            Some(false) => false,
-            Some(true) => self.follows() && self.asked.is_none_or(|at| at.elapsed() >= AGAIN),
-        }
-    }
-
-    pub fn asked(&mut self) {
-        self.asked = Some(Instant::now());
-    }
-
-    /// It works, or goes on soon after a restart.
-    pub fn follows(&self) -> bool {
-        let goes_on = |p: &Progress| p.phase.running() || p.phase == Phase::Continuing;
-        self.progress.as_ref().is_some_and(goes_on)
-    }
-
-    pub fn running(&self) -> bool {
-        self.progress.as_ref().is_some_and(|p| p.phase.running())
-    }
-
-    /// A new answer. Returns the text of an end that needs no more of the
-    /// person, to be told once.
-    pub fn told(&mut self, new: Progress) -> Option<String> {
-        let followed = self.follows();
-        let done = matches!(new.phase, Phase::Ready | Phase::PlugIn | Phase::Removed);
-        // It may be another driver than the one asked for.
-        let driver = new.driver.map_or("The driver", Driver::name);
-        let text = format!("{driver}: {}", new.text());
-        self.progress = (new.phase != Phase::Idle && !done).then_some(new);
-        (done && followed).then_some(text)
-    }
-
-    pub fn progress(&self) -> Option<&Progress> {
-        self.progress.as_ref()
-    }
-
-    pub fn dismiss(&mut self) {
-        if !self.running() {
-            self.progress = None;
-        }
-    }
-
-    /// Buttons that begin something.
-    pub fn free(&self) -> bool {
-        self.available == Some(true) && !self.calling && !self.running()
-    }
-}
-
-/// What the person agrees to.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Agreed {
-    pub terms: bool,
-    pub wifi: bool,
-}
-
-/// The lines of the summary.
-pub fn summary(driver: Driver, seen: &Preview) -> String {
-    let mut lines = Vec::new();
-    if driver == Driver::RuxoneUs {
-        lines.push("ruxone-us gets installed and started.".to_owned());
-    } else {
-        lines.push(format!(
-            "{0} and its service ruxoned get installed, and {0} is built for this computer. That \
-             takes a few minutes.",
-            driver.name()
-        ));
-    }
-    if !seen.removes.is_empty() {
-        lines.push(format!(
-            "Removed, as only one driver can use the adapter: {}.",
-            seen.removes.join(", ")
-        ));
-    }
-    if driver != Driver::RuxoneUs {
-        if !seen.wifi_in_use {
-            lines.push(format!(
-                "If {} cannot be built, ruxone-us is installed in its place.",
-                driver.name()
-            ));
-        }
-        lines.push(
-            "If your system is not up to date, it is updated as well, which needs a restart."
-                .to_owned(),
-        );
-    }
-    if driver == Driver::RuxoneUs && !seen.wifi_in_use {
-        lines.push(
-            "Wi-Fi adapters that need the driver mt76x2u stop working. None is in use now."
-                .to_owned(),
-        );
-    }
+/// The summary as one text.
+fn body(driver: Driver, seen: &Preview) -> String {
+    let lines: Vec<String> = summary(driver, seen).into_iter().map(|l| l.text).collect();
     lines.join("\n\n")
 }
 
@@ -132,17 +25,15 @@ pub fn dialog(
     answered: impl Fn(Agreed) + 'static,
 ) -> adw::AlertDialog {
     let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    let terms = seen.needs_terms.then(|| {
+    let asks = consents(driver, seen);
+    let terms = asks.contains(&Consent::Terms).then(|| {
         let (terms, accept) = firmware::terms();
         extra.append(&terms);
         accept
     });
-    let wifi = (seen.wifi_in_use && driver == Driver::RuxoneUs).then(|| {
+    let wifi = asks.contains(&Consent::Wifi).then(|| {
         let label = gtk::Label::builder()
-            .label(
-                "A Wi-Fi adapter on this computer uses mt76x2u now. It will stop working, and with \
-                 it perhaps the internet connection. Go on.",
-            )
+            .label(WIFI_STOPS)
             .wrap(true)
             .xalign(0.0)
             .build();
@@ -154,7 +45,7 @@ pub fn dialog(
     });
     let dialog = adw::AlertDialog::builder()
         .heading(format!("Install {}?", driver.name()))
-        .body(summary(driver, seen))
+        .body(body(driver, seen))
         .default_response("later")
         .close_response("later")
         .build();
@@ -186,55 +77,4 @@ pub fn dialog(
         });
     });
     dialog
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(phase: Phase) -> Progress {
-        Progress {
-            phase,
-            driver: Some(Driver::Ruxone),
-            reason: None,
-        }
-    }
-
-    #[test]
-    fn an_end_is_told_once_and_what_is_left_to_do_stays() {
-        let mut work = Work {
-            available: Some(true),
-            ..Work::default()
-        };
-        assert!(!work.due() && work.free());
-        assert_eq!(work.told(at(Phase::Installing)), None);
-        assert!(work.due() && !work.free());
-        assert_eq!(
-            work.told(at(Phase::PlugIn)),
-            Some(format!("ruxone: {}", Phase::PlugIn.text()))
-        );
-        assert_eq!(work.told(at(Phase::PlugIn)), None);
-        // After the restart for updates: it follows, and offers a new start.
-        assert_eq!(work.told(at(Phase::Continuing)), None);
-        assert!(work.follows() && work.free());
-        assert!(work.told(at(Phase::Ready)).is_some());
-        assert_eq!(work.progress(), None);
-        assert_eq!(work.told(at(Phase::Restart)), None);
-        assert!(work.progress().is_some() && !work.due());
-        work.dismiss();
-        assert!(work.progress().is_none());
-    }
-
-    #[test]
-    fn the_summary_names_what_goes() {
-        let seen = Preview {
-            removes: vec!["ruxone-us".into(), "xone".into()],
-            ..Preview::default()
-        };
-        let text = summary(Driver::Ruxone, &seen);
-        for part in ["ruxone-us, xone.", "cannot be built", "updated as well"] {
-            assert!(text.contains(part), "{part}: {text}");
-        }
-        assert!(summary(Driver::RuxoneUs, &seen).contains("mt76x2u"));
-    }
 }
