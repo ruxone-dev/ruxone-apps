@@ -36,6 +36,8 @@ pub const ABS_RY: u16 = 0x04;
 pub const ABS_RZ: u16 = 0x05;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;
+/// The profile stored in the controller that is in use; 0 is none.
+pub const ABS_PROFILE: u16 = 0x21;
 
 /// Buttons in the order the test shows them, with Xbox labels.
 pub const BUTTONS: &[(u16, &str)] = &[
@@ -101,6 +103,13 @@ pub struct InputView {
     pub axes: BTreeMap<u16, Axis>,
     /// Why reading stopped or could not start.
     pub error: Option<String>,
+}
+
+impl InputView {
+    /// The value of the profile axis; `None` without that axis.
+    pub fn profile(&self) -> Option<i32> {
+        self.axes.get(&ABS_PROFILE).map(|a| a.value)
+    }
 }
 
 /// A running test on one event node. Reads without blocking, so the
