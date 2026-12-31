@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
 use zbus::interface;
+use zbus::message::Header;
+use zbus::names::ErrorName;
 
 #[derive(Default)]
 pub struct Script {
@@ -14,7 +16,41 @@ pub struct Script {
     pub progress: (String, String, String),
     /// Packages that go, terms, Wi-Fi, refusal.
     pub preview: (Vec<String>, bool, bool, String),
+    /// Refuse to install and to remove, with this reason: `denied` when the
+    /// password was not given, `busy` while another installation runs.
+    pub refuses: Option<String>,
+    /// Those that were refused as well.
     pub calls: Vec<String>,
+}
+
+impl Script {
+    fn begin(&mut self, call: String, phase: &str, driver: &str) -> Result<(), Refused> {
+        self.calls.push(call);
+        if let Some(reason) = &self.refuses {
+            return Err(Refused(reason.clone()));
+        }
+        self.progress = (phase.into(), driver.into(), String::new());
+        Ok(())
+    }
+}
+
+/// Named as the helper names it.
+#[derive(Debug)]
+struct Refused(String);
+
+impl zbus::DBusError for Refused {
+    fn create_reply(&self, call: &Header<'_>) -> zbus::Result<zbus::Message> {
+        zbus::Message::error(call, self.name())?.build(&("refused",))
+    }
+
+    fn name(&self) -> ErrorName<'_> {
+        let word = self.0.replace('-', "_");
+        ErrorName::from_string_unchecked(format!("org.ruxone.Setup1.Error.{word}"))
+    }
+
+    fn description(&self) -> Option<&str> {
+        Some("refused")
+    }
 }
 
 struct Helper(Arc<Mutex<Script>>);
@@ -61,14 +97,18 @@ impl Helper {
         lock(&self.0).preview.clone()
     }
 
-    fn install(&self, driver: &str, terms: bool, wifi: bool, removes: Vec<String>) {
-        let mut script = lock(&self.0);
+    fn install(
+        &self,
+        driver: &str,
+        terms: bool,
+        wifi: bool,
+        removes: Vec<String>,
+    ) -> Result<(), Refused> {
         let call = format!("install {driver} {terms} {wifi} {}", removes.join(" "));
-        script.calls.push(call);
-        script.progress = ("checking".into(), driver.into(), String::new());
+        lock(&self.0).begin(call, "checking", driver)
     }
 
-    fn remove(&self, driver: &str) {
-        lock(&self.0).calls.push(format!("remove {driver}"));
+    fn remove(&self, driver: &str) -> Result<(), Refused> {
+        lock(&self.0).begin(format!("remove {driver}"), "removing", driver)
     }
 }

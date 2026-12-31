@@ -56,7 +56,7 @@ pub struct Pose {
     pub right: (f64, f64),
     /// Trigger pulls, 0 … 1.
     pub triggers: (f64, f64),
-    /// Series X|S: Share button. Xbox One hides it.
+    /// Series X|S: Share button. Xbox One and Elite controllers have none.
     pub share: bool,
     /// Elite controllers: the paddles P1 to P4.
     pub elite: bool,
@@ -69,7 +69,7 @@ impl Pose {
     /// The resting drawing of a controller model.
     pub fn idle(model: &str) -> Self {
         Self {
-            share: !model.contains("One"),
+            share: !model.contains("One") && !model.contains("Elite"),
             elite: model.contains("Elite"),
             ..Self::default()
         }
@@ -134,9 +134,76 @@ impl Pose {
     }
 }
 
+/// The controller uses a profile stored in itself, so it decides what its
+/// paddles send and our settings for them do nothing.
+///
+/// `driver` is the word of the service: `Controller.Driver`, or `Backend`
+/// before interface 1.17. Only an Elite Series 2 with one of our drivers
+/// counts: the paddles of the first Elite go silent for another reason, and
+/// xpadneo has the axis for every controller.
+pub fn uses_own_profile(v: &InputView, model: &str, driver: &str) -> bool {
+    model.contains("Elite Series 2")
+        && matches!(driver, "ruxone" | "ruxone_c" | "ruxone-us")
+        && v.profile().is_some_and(|p| p != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::ABS_PROFILE;
+
+    // Names of ruxone-us `ruxone_ipc::model_name`.
+    const ELITE: &str = "Xbox Elite controller";
+    const ELITE_2: &str = "Xbox Elite Series 2 controller";
+    const SERIES: &str = "Xbox Series X|S controller";
+
+    #[test]
+    fn share_only_where_the_controller_has_it() {
+        let mut v = InputView::default();
+        for (model, share) in [
+            (ELITE, false),
+            (ELITE_2, false),
+            ("Xbox One controller", false),
+            (SERIES, true),
+        ] {
+            assert_eq!(Pose::idle(model).share, share, "{model}");
+            assert_eq!(Pose::from_input(&v, model).share, share, "{model}");
+        }
+        v.has.insert(KEY_RECORD);
+        for model in [ELITE, ELITE_2, "Xbox One controller", SERIES] {
+            assert!(Pose::from_input(&v, model).share, "{model}");
+        }
+    }
+
+    #[test]
+    fn own_profile_only_on_elite_series_2_with_our_drivers() {
+        let with = |value, max| {
+            let mut v = InputView::default();
+            v.axes.insert(ABS_PROFILE, Axis { value, min: 0, max });
+            v
+        };
+        for driver in ["ruxone", "ruxone_c", "ruxone-us"] {
+            for value in 0..=3 {
+                assert_eq!(
+                    uses_own_profile(&with(value, 3), ELITE_2, driver),
+                    value != 0,
+                    "{driver} {value}"
+                );
+            }
+            // The first Elite has the axis too, 0 or 1.
+            assert!(!uses_own_profile(&with(1, 1), ELITE, driver));
+            assert!(!uses_own_profile(&with(1, 3), SERIES, driver));
+            assert!(!uses_own_profile(&InputView::default(), ELITE_2, driver));
+        }
+        // The number of the kernel (input-event-codes.h).
+        assert_eq!(ABS_PROFILE, 0x21);
+        // Other drivers, near misses of our words, and no word.
+        for driver in ["xpadneo", "xone", "xpad", "ruxone-c", "ruxone_us", ""] {
+            for model in [ELITE_2, SERIES] {
+                assert!(!uses_own_profile(&with(2, 3), model, driver), "{driver}");
+            }
+        }
+    }
 
     #[test]
     fn input_lights_parts_and_moves_sticks() {

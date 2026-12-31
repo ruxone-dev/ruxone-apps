@@ -306,6 +306,9 @@ mod tests {
         let one = text(&large(&Pose::idle("Xbox One"), styles()));
         assert!(series[4].contains('↑'));
         assert!(!one[4].contains('↑'));
+        for model in ["Xbox Elite controller", "Xbox Elite Series 2 controller"] {
+            assert!(!text(&large(&Pose::idle(model), styles()))[4].contains('↑'));
+        }
     }
 
     #[test]

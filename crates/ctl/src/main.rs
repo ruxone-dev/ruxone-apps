@@ -119,7 +119,7 @@ enum Cmd {
         /// left-outer right-outer (50-100), left-curve right-curve
         /// (linear, smooth, aggressive), left-curve-strength
         /// right-curve-strength (0-100, no effect with linear), left-invert-y right-invert-y (on,
-        /// off), left-trigger-start right-trigger-start (0-50),
+        /// off), swap-sticks (on, off), left-trigger-start right-trigger-start (0-50),
         /// left-trigger-end right-trigger-end (50-100), rumble (0-100).
         pairs: Vec<String>,
         /// Every setting back to its default, the Guide light too.
@@ -156,6 +156,9 @@ enum ProfileCmd {
     Remove { name: String },
     /// Rename a profile (not `Default`).
     Rename { name: String, new_name: String },
+    /// Show or set the button that switches to the next profile while Guide
+    /// is held: a button name as for `remap`, or `off`.
+    Button { button: Option<String> },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -224,7 +227,11 @@ fn profile(
     match action {
         None if cli.json => json(
             out,
-            &serde_json::json!({"profiles": c.profiles, "active": c.active_profile}),
+            &serde_json::json!({
+                "profiles": c.profiles,
+                "active": c.active_profile,
+                "button": c.profile_button,
+            }),
         ),
         None => {
             for name in &c.profiles {
@@ -255,6 +262,28 @@ fn profile(
                 cli,
                 &format!("Renamed profile \"{name}\" of {label} to \"{new_name}\""),
             );
+        }
+        Some(ProfileCmd::Button { button }) => {
+            if let Some(why) = wording::no_profile_button(s, c) {
+                return Err(ClientError::NotSupported(format!(
+                    "{label} cannot change its profile by itself: {why}"
+                )));
+            }
+            let Some(button) = button else {
+                if cli.json {
+                    json(out, &serde_json::json!({"button": c.profile_button}));
+                } else {
+                    let _ = writeln!(out, "{}", c.profile_button);
+                }
+                return Ok(());
+            };
+            client.set_profile_button(c, button)?;
+            let what = if button == "off" {
+                "No button of {} changes the profile".replace("{}", &label)
+            } else {
+                format!("{label}: Guide and {button} switch to the next profile")
+            };
+            say(cli, &what);
         }
     }
     Ok(())

@@ -485,6 +485,9 @@ mod tests {
         assert!(s.contains(r##"<circle cx="292" cy="138" r="12.5" fill="#ff7a45""##));
         assert!(s.contains(r#"x="193" y="128""#));
         assert!(!svg(&Pose::idle("Xbox One"), &dark(), 1.0).contains(r#"x="193" y="128""#));
+        for model in ["Xbox Elite controller", "Xbox Elite Series 2 controller"] {
+            assert!(!svg(&Pose::idle(model), &dark(), 1.0).contains(r#"x="193" y="128""#));
+        }
         assert!(!s.contains("<ellipse"));
         assert_eq!(
             svg(&Pose::idle("Xbox Elite Series 2"), &dark(), 1.0)

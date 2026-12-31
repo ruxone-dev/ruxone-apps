@@ -144,6 +144,9 @@ pub struct Controller {
     pub profiles: Vec<String>,
     /// The profile in use; empty like `profiles`.
     pub active_profile: String,
+    /// The button that selects the next profile while Guide is held, or
+    /// `off`; empty before interface 1.19 and like `profiles`.
+    pub profile_button: String,
     /// Buttons of the active profile that send another key (button name
     /// to button name or `off`).
     pub button_map: BTreeMap<String, String>,
@@ -472,6 +475,7 @@ impl Controller {
             chatpad: prop(p, "Chatpad"),
             profiles: prop(p, "Profiles"),
             active_profile: prop(p, "ActiveProfile"),
+            profile_button: prop(p, "ProfileButton"),
             button_map: prop::<HashMap<String, String>>(p, "ButtonMap")
                 .into_iter()
                 .collect(),
