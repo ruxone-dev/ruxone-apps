@@ -1,6 +1,6 @@
 # Features by driver
 
-What each app feature was tried with, for each driver. State: 2026-12-30. The receiver was always one `045e:02fe`, the controllers an Xbox One (`02ea`) and a Series S (`0b12`). Every other receiver and controller is hardware-unverified.
+What each app feature was tried with, for each driver. State: 2026-12-31. The receiver was always one `045e:02fe`, the controllers an Xbox One (`02ea`) and a Series S (`0b12`). Every other receiver and controller is hardware-unverified.
 
 - **Program names:** that program was used with a real controller or receiver, and a person or the test saw the effect.
 - **Service only:** the driver and `ruxoned` did it with a real controller, but the test asked over D-Bus and used none of these programs.
@@ -24,7 +24,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Chatpad, the switch | **Unverified** | **Unverified** | **Unverified** |
 | Stick deadzones, outer edge and curve | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxone-controllers`: deadzone | As ruxone |
 | Strength of the curve | Service only; `ruxone-controllers` showed it | **Unverified** | **Unverified** |
-| Swapped sticks | **Unverified** | **Unverified** | **Unverified** |
+| Swapped sticks | `ruxone-controllers` | **Unverified** | **Unverified** |
 | Trigger range, invert Y | `ruxonectl` or `ruxone-tui` | **Unverified** | **Unverified** |
 | Rumble strength | `ruxonectl` | Service only | **Unverified**, only that the setting is kept |
 | Measuring the deadzones | `ruxone-controllers`, `ruxone-tui` | **Unverified** | **Unverified** |
@@ -32,7 +32,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Driver setup, the install button (Fedora) | **Unverified** | **Unverified** | **Unverified** |
 | Live stick preview | `ruxone-tui`, `ruxone-controllers` | `ruxone-tui` | **Unverified** |
 | Profiles | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |
-| Changing the profile with Guide and a button | **Unverified** | **Unverified** | **Unverified** |
+| Changing the profile with Guide and a button | `ruxone-controllers` | `ruxone-controllers` | **Unverified** |
 | Button remapping | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |
 | Settings come back after a reconnect | Yes | Yes | Yes |
 | Switch idle controllers off | Service only | Service only | Service only |
