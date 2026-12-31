@@ -5,6 +5,7 @@
 //! derived from consecutive reads, controller lookup by name or ID, and the
 //! wording every app shows.
 
+pub mod buttons;
 mod client;
 pub mod deadzone;
 pub mod desktop;
