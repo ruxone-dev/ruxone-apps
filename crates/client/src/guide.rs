@@ -95,15 +95,15 @@ impl GuideLights {
             self.set.clear();
             return;
         };
-        if old.owner != new.owner {
-            self.set.clear();
-            return;
-        }
         self.set.retain(|path, light| {
             let Some(now) = new.controller_by_path(path) else {
                 return false;
             };
-            let before = old.controller_by_path(path).and_then(|c| c.tuning.guide);
+            let before = old.controller_by_path(path);
+            if before.is_some_and(|c| c.owner != now.owner) {
+                return false;
+            }
+            let before = before.and_then(|c| c.tuning.guide);
             let same = now.tuning.guide == before
                 || now.tuning.guide == Some(light.setting.mode_and_brightness());
             same || light.settled.is_none()
@@ -144,6 +144,7 @@ mod tests {
     fn status(owner: &str, guide: Option<(u8, u8)>) -> Status {
         let mut c = Controller {
             path: P.into(),
+            owner: owner.into(),
             ..Controller::default()
         };
         c.tuning.guide = guide;

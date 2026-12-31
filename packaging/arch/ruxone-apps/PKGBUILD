@@ -32,7 +32,7 @@ check() {
 
 package_ruxone-apps() {
   pkgdesc='Command line, terminal app and notifications for the ruxone Xbox wireless receiver drivers'
-  depends=('glibc' 'libgcc' 'ruxone-manager1')
+  depends=('glibc' 'libgcc' 'ruxone-service')
   optdepends=('ruxone-controllers: desktop app')
   conflicts=('ruxone-apps-git')
   cd "$pkgbase-$pkgver/ruxone-apps"
@@ -44,7 +44,7 @@ package_ruxone-apps() {
 
 package_ruxone-controllers() {
   pkgdesc='Desktop app for the ruxone Xbox wireless receiver drivers'
-  depends=('glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'ruxone-manager1')
+  depends=('glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'ruxone-service')
   conflicts=('ruxone-controllers-git')
   cd "$pkgbase-$pkgver/ruxone-apps"
   CARGO_TARGET_DIR=target make install-gui DESTDIR="$pkgdir"

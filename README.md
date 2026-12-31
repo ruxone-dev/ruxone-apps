@@ -91,6 +91,8 @@ ruxonectl --json watch         # one JSON event per line, for status bars
 
 With several receivers, `status` shows each one; `pair` needs `--receiver` (`receiver1` or `1`) when more than one is ready, and `stop-pairing` stops every pairing receiver unless one is named. `watch` events about a receiver carry its `receiver` name.
 
+**On a USB cable:** with the package `ruxone-pads` of ruxone-us, `list` and `status` also show Xbox controllers on a cable, with or without a receiver. They can get a name, tuning, profiles and button maps; an Elite or Adaptive Controller or one for the Xbox 360 only a name for now. A controller keeps its settings between receiver and cable if it gives the same serial number for both. One without a serial number shares them with every other of its model on a cable, and `status` says so; with two of those plugged in, `ruxonectl` cannot tell them apart. Pairing, battery, Guide light and turning off are not offered there. In `--json`, `without_receiver` lists these controllers, `pads` is their service (`null` when it does not run), and `driver_running` is `false` when no state of a driver service is there. `driver_problem` is then `null` if none runs, `no-answer` if it cannot be read, or `unknown-interface` if it needs newer apps. Each controller has its `connection` (`receiver`, `cable`), `driver` and own `features`. In `watch`, `pads-started` and `pads-stopped` are about that service; after `pads-stopped` its controllers are not listed any more, but games still get them, without the settings. **Hardware-unverified.**
+
 Controllers are addressed by their name (or a unique start of it; `disconnect` wants the whole name) or the start of their stable ID, never by receiver slot: slots change between sessions. Reading status is open to everyone; pairing, renaming, disconnecting, tuning, the idle time, the rumble test and identify are allowed for the active local user and need an administrator password otherwise (polkit). Changing `wake` needs an administrator. When run from a terminal, `ruxonectl` lets polkit ask; `--no-ask` fails instead (exit code 6). The prompt needs a polkit agent in the session; without one, use `sudo ruxonectl`.
 
 **Idle controllers:** `ruxonectl idle` shows after how many minutes without use a controller is switched off, 15 unless changed. It takes 1 to 1440 minutes or `never`, for all controllers together, and a change starts every controller's time anew. [What counts as use](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/usage.md#idle-controllers) is up to the driver.
@@ -102,7 +104,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 | 0 | Success |
 | 1 | Error (also: `pair --wait` ended without a paired controller) |
 | 2 | Usage |
-| 5 | No driver service running |
+| 5 | No driver service running (`status`, `list` and `watch`: nor `ruxone-pads`) |
 | 6 | Not authorized |
 | 7 | No such controller (or several match) |
 | 8 | The driver speaks an interface version this app does not know |
@@ -155,6 +157,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 - **Stick preview:** shows where the stick is and where games get it. With a driver that does not offer `PreviewInput`, it shows only where games get it.
 - **Measure deadzones…** beside the stick preview, does the same as `m` in `ruxone-tui` and shows the old and the new values before you set them.
 - **Idle controllers:** open **Receiver** in the sidebar; **Switch off idle controllers** is at the top. It offers 5 minutes to 4 hours and never; `ruxonectl idle` sets any other time.
+- **Controllers on a USB cable** have their own heading in the sidebar, [as above](#ruxonectl). The first setting of such a controller makes it reconnect once, and the page says so before.
 - **Greyed-out rows:** the running driver cannot do that. One line says why.
 - **Look:** light and dark. The accent is orange, or the system's where libadwaita 1.6 or newer and the desktop offer one.
 - **Keyboard and screen reader:** the app works with the keyboard alone and was tried with the screen reader Orca. In the sidebar the arrow keys move and Enter opens.
@@ -183,7 +186,7 @@ Changes take effect after `systemctl --user restart ruxone-notify`. A low batter
 
 ## Drivers
 
-The apps talk to whichever driver service runs, over the D-Bus interface [`org.ruxone.Manager1`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md). Only one driver can have the receiver.
+The apps talk to whichever driver service runs, over the D-Bus interface [`org.ruxone.Manager1`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md). Only one driver can have the receiver. Beside it, or without any receiver, they read [`ruxone-pads`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxone-pads) for controllers on a cable.
 
 | Driver | With these apps |
 | --- | --- |

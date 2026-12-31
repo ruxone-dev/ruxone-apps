@@ -35,7 +35,7 @@ pub use deadzone::{RestStep, Suggestion};
 pub use error::ClientError;
 pub use events::Event;
 pub use follow::Link;
-pub use model::{Controller, Receiver, Status};
+pub use model::{Controller, Pads, Receiver, Status};
 pub use preview::{Live, LiveSource, LiveView, PreviewState, RawInput, Stick, StickPreview};
 pub use ruxone_ipc::features;
 pub use ruxone_ipc::tuning::{DEFAULT_PROFILE, MAX_PROFILES};

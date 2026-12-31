@@ -51,6 +51,14 @@ fn find<'a>(status: &'a Status, query: &str, prefix: bool) -> Result<&'a Control
         match hits.as_slice() {
             [] => {}
             [one] => return Ok(one),
+            // One model without serial numbers.
+            [first, rest @ ..] if rest.iter().all(|c| c.id == first.id) => {
+                return Err(ClientError::NotFound(format!(
+                    "{} controllers \"{query}\" have no serial number and cannot be told apart; \
+                     unplug all but one. They share their settings",
+                    hits.len()
+                )));
+            }
             many => {
                 let names: Vec<String> = many
                     .iter()

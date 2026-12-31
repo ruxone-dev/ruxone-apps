@@ -28,7 +28,9 @@ BuildRequires:  appstream
 BuildRequires:  dbus-daemon
 %endif
 # The driver service: ruxone-us, or ruxoned for the kernel drivers.
-Recommends:     ruxone-manager1
+# With a choice, ruxone-us.
+Recommends:     (ruxone-manager1 or ruxone-service)
+Suggests:       ruxone-us
 
 %description
 Status and settings of Xbox controllers that are connected through Microsoft's
@@ -38,7 +40,9 @@ terminal app ruxone-tui and the desktop notifications ruxone-notify.
 %package -n ruxone-controllers
 Summary:        Desktop app for the ruxone Xbox wireless receiver drivers
 %if 0%{?suse_version}
-Recommends:     ruxone-manager1
+# With a choice, ruxone-us.
+Recommends:     (ruxone-manager1 or ruxone-service)
+Suggests:       ruxone-us
 %else
 # Its install button brings the driver that fits.
 Recommends:     ruxone-setup = %{version}-%{release}

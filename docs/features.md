@@ -46,6 +46,8 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Several receivers | **Unverified** | **Unverified** | **Unverified** |
 | What the driver lacks is greyed out | `ruxone-controllers`, with an older ruxone-us | **Unverified** | **Unverified** |
 
+**Controllers on a USB cable** (through `ruxone-pads`): tried on 2026-12-31 with one Series S, in both apps, with a receiver and without: it is listed once and keeps its name and settings. **Unverified** for other models, and for swapped sticks and the profile button.
+
 ## Where the results are
 
 - [What was tested](development.md#what-was-tested): each run of these programs, with its date.

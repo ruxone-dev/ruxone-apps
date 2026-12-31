@@ -44,7 +44,7 @@ check() {
 
 package_ruxone-apps-git() {
   pkgdesc='Command line, terminal app and notifications for the ruxone Xbox wireless receiver drivers (development version)'
-  depends=('glibc' 'libgcc' 'ruxone-manager1')
+  depends=('glibc' 'libgcc' 'ruxone-service')
   optdepends=('ruxone-controllers: desktop app')
   provides=("ruxone-apps=$pkgver")
   conflicts=('ruxone-apps')
@@ -57,7 +57,7 @@ package_ruxone-apps-git() {
 
 package_ruxone-controllers-git() {
   pkgdesc='Desktop app for the ruxone Xbox wireless receiver drivers (development version)'
-  depends=('glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'ruxone-manager1')
+  depends=('glib2' 'glibc' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc' 'ruxone-service')
   provides=("ruxone-controllers=$pkgver")
   conflicts=('ruxone-controllers')
   cd ruxone-apps

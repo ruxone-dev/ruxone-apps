@@ -259,22 +259,22 @@ impl Begun {
         self.old = false;
     }
 
-    pub fn follow(&mut self, link: &crate::Link, facts: &Facts) {
-        match link {
-            crate::Link::Up => {
-                self.from = None;
-                self.old = true;
-            }
-            crate::Link::NoService if self.old => {}
-            crate::Link::NoService if facts.nothing_installed() => {
-                self.from = Some(facts.clone());
-            }
+    /// `status` is what `link` came with. `ruxone-pads` alone is no driver.
+    pub fn follow(&mut self, link: &crate::Link, status: Option<&crate::Status>, facts: &Facts) {
+        use crate::Link::{NoController, NoService, Up};
+        if !matches!(link, Up | NoController | NoService) {
+            return;
+        }
+        if status.is_some_and(crate::Status::driver_runs) {
+            self.from = None;
+            self.old = true;
+        } else if self.old {
+        } else if facts.nothing_installed() {
+            self.from = Some(facts.clone());
+        } else {
             // Something got installed. Without steps, nothing is left to do
             // of the old advice.
-            crate::Link::NoService => {
-                self.from.take_if(|from| from.advice().steps.is_empty());
-            }
-            _ => {}
+            self.from.take_if(|from| from.advice().steps.is_empty());
         }
     }
 

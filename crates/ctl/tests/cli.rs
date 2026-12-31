@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use ruxone_fake_service::{
-    Behaviour, CallLog, FakeService, FixedService, Kernel, TestBus, Versions, scenario,
+    Behaviour, CallLog, FakeService, FixedService, Kernel, TestBus, Versions, cable, scenario,
 };
 
 fn ctl(bus: &TestBus, args: &[&str]) -> Output {
@@ -661,4 +661,87 @@ fn status_shows_the_warning_of_a_ready_receiver() {
     let out = text(&ctl(&bus, &["status"]));
     let warning = "             The radio seems to send no beacons.\n";
     assert!(out.contains(warning), "{out}");
+}
+
+/// Only `ruxone-pads`, with two controllers on a cable.
+#[test]
+fn controllers_on_a_cable_without_a_driver() {
+    let Some(bus) = TestBus::start() else { return };
+    let svc = FakeService::start_pads(Some(&bus.address), cable(), Behaviour::default()).unwrap();
+    let client =
+        ruxone_client::Client::connect(&ruxone_client::Bus::Address(bus.address.clone())).unwrap();
+    let start = std::time::Instant::now();
+    while !client.status().is_ok_and(|s| s.controllers().count() == 2) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let o = ctl(&bus, &["status"]);
+    let t = text(&o);
+    assert_eq!(code(&o), 0, "{o:?}");
+    assert!(t.contains("Receiver     Not needed for the cable"), "{t}");
+    assert!(t.contains("Cable        ruxone-pads "), "{t}");
+    assert!(t.contains("Controllers  2"), "{t}");
+    assert!(
+        !t.contains("not running") && !t.contains("No receiver"),
+        "{t}"
+    );
+    let t = text(&ctl(&bus, &["list"]));
+    assert_eq!(
+        t.lines().filter(|l| l.contains(" cable ")).count(),
+        2,
+        "{t}"
+    );
+
+    let o = ctl(&bus, &["--json", "status"]);
+    let s: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(s["backend"], "");
+    assert_eq!(s["pads"]["backend"], "ruxone-pads");
+    let c = &s["without_receiver"][0];
+    assert_eq!(
+        (&c["connection"], &c["driver"]),
+        (&"cable".into(), &"xpad".into())
+    );
+    let id = |i: usize| {
+        let c = &s["without_receiver"][i];
+        c["id"].as_str().unwrap()[..8].to_owned()
+    };
+    let (series, elite) = (id(0), id(1));
+    for args in [
+        vec!["rename", &series, "Desk"],
+        vec!["tune", "Desk", "left-inner=10"],
+        vec!["remap", "Desk", "a=b"],
+        vec!["profile", "Desk", "add", "Racing"],
+        vec!["rumble", "Desk"],
+        vec!["identify", "Desk"],
+        vec!["rename", &elite, "Elite"],
+    ] {
+        let o = ctl(&bus, &args);
+        assert_eq!(code(&o), 0, "{args:?}: {o:?}");
+    }
+    for (args, why) in [
+        (
+            vec!["tune", "Elite", "left-inner=10"],
+            "cannot be tuned on a cable yet",
+        ),
+        (
+            vec!["disconnect", "Desk"],
+            "on a cable cannot be turned off",
+        ),
+        (vec!["chatpad", "Desk", "on"], "cannot let a Chatpad type"),
+    ] {
+        let o = ctl(&bus, &args);
+        assert_eq!(code(&o), 1, "{args:?}: {o:?}");
+        assert!(error(&o).contains(why), "{args:?}: {o:?}");
+    }
+    // What needs the driver's service says that it is missing.
+    for args in [vec!["pair"], vec!["wake", "on"], vec!["idle", "5"]] {
+        let o = ctl(&bus, &args);
+        assert_eq!(code(&o), 5, "{args:?}: {o:?}");
+    }
+    // Nothing plugged in: now the driver is worth a word.
+    svc.update(|s| s.controllers.clear());
+    let start = std::time::Instant::now();
+    while !text(&ctl(&bus, &["status"])).contains("Driver       not running") {
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 }

@@ -231,7 +231,7 @@ impl Rules {
         let first = !self.started;
         self.started = true;
         let mut notes = Vec::new();
-        for e in events {
+        for e in events.iter().filter(|e| !only_moved(e, events)) {
             if let Some(n) = self.note(e, first, now_us, now) {
                 notes.push(n);
             }
@@ -293,8 +293,8 @@ impl Rules {
             Event::ServiceStopped if self.no_receiver_left() => None,
             Event::ServiceStopped => self.driver_error(
                 "Controller driver stopped",
-                "Controllers stop working until it runs again. If you unplugged the Xbox Wireless \
-                 Adapter, this is normal.",
+                "Controllers without a cable stop working until it runs again. If you unplugged \
+                 the Xbox Wireless Adapter, this is normal.",
                 now,
             ),
             // A controller may first appear already connected or failed.
@@ -352,7 +352,7 @@ impl Rules {
                     note(
                         Kind::ReceiverRemoved,
                         "Xbox Wireless Adapter removed".into(),
-                        "Plug it in again to use your controllers.",
+                        "Plug it in again to use controllers without a cable.",
                         Urgency::Normal,
                     )
                 })
@@ -498,6 +498,29 @@ impl Rules {
             ..note(kind, summary, body, urgency)
         })
     }
+}
+
+/// Whether `e` only says that a controller went from the receiver to the
+/// cable, or back: it is gone and there again among the same `events`. When
+/// the services tell of it further apart, both notes come.
+fn only_moved(e: &Event, events: &[Event]) -> bool {
+    let id = |c: &Controller| (c.id_stable && !c.id.is_empty()).then(|| c.id.clone());
+    let (c, gone) = match e {
+        Event::ControllerRemoved { controller } => (controller, true),
+        Event::ControllerAdded { controller } => (controller, false),
+        _ => return false,
+    };
+    let id_here = id(c);
+    id_here.is_some()
+        && events.iter().any(|other| match other {
+            Event::ControllerAdded { controller } if gone => {
+                id(controller) == id_here && controller.connection != c.connection
+            }
+            Event::ControllerRemoved { controller } if !gone => {
+                id(controller) == id_here && controller.connection != c.connection
+            }
+            _ => false,
+        })
 }
 
 /// Microseconds since the epoch, re-exported for `main`.
@@ -762,6 +785,36 @@ mod tests {
             kinds(&r.notes(&[Event::ServiceStopped], 0, later)),
             [Kind::DriverError]
         );
+    }
+
+    #[test]
+    fn a_cable_is_no_disconnect() {
+        let mut r = started();
+        r.config.connected = true;
+        r.config.disconnected = true;
+        let on = |connection: &str| Controller {
+            connection: connection.into(),
+            id: "ab".repeat(16),
+            id_stable: true,
+            ..pad("connected")
+        };
+        let gone = Event::ControllerRemoved {
+            controller: on("receiver"),
+        };
+        let there = Event::ControllerAdded {
+            controller: on("cable"),
+        };
+        let now = Instant::now();
+        assert!(r.notes(&[gone.clone(), there.clone()], 0, now).is_empty());
+        assert_eq!(kinds(&r.notes(&[gone], 0, now)), [Kind::Disconnected]);
+        assert_eq!(kinds(&r.notes(&[there], 0, now)), [Kind::Connected]);
+    }
+
+    /// Its controllers go on working, so its end is nobody's problem.
+    #[test]
+    fn the_service_for_cables_is_quiet() {
+        let mut r = started();
+        assert!(r.notes(&[Event::PadsStopped], 0, Instant::now()).is_empty());
     }
 
     #[test]

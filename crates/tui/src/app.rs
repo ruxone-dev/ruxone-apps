@@ -294,7 +294,7 @@ impl App {
     pub fn set_facts(&mut self, facts: Facts) -> bool {
         let begun = self.begun.clone();
         self.begun.facts_read();
-        self.begun.follow(&self.link, &facts);
+        self.begun.follow(&self.link, self.status.as_ref(), &facts);
         let facts = Some(facts);
         let changed = self.facts != facts || self.begun != begun;
         self.facts = facts;
@@ -303,7 +303,7 @@ impl App {
 
     fn follow_setup(&mut self) {
         if let Some(facts) = &self.facts {
-            self.begun.follow(&self.link, facts);
+            self.begun.follow(&self.link, self.status.as_ref(), facts);
         }
     }
 
@@ -322,7 +322,7 @@ impl App {
 
     /// Whether the installed drivers have to be looked up again.
     pub fn needs_facts(&self) -> bool {
-        self.setup_opened || self.link == Link::NoService
+        self.setup_opened || self.link.is_without_driver()
     }
 
     /// Whether a key belongs to the setup page: scrolls it, or closes it.
@@ -396,12 +396,7 @@ impl App {
         now: Instant,
     ) {
         self.link = Link::after_read(status.as_ref());
-        // Another service instance: its objects may have the same paths, but
-        // nothing begun with the old one is meant for them.
-        let owner = |s: &Option<Status>| s.as_ref().map(|s| s.owner.clone());
-        if owner(&self.status) != owner(&status) {
-            self.forget_service();
-        }
+        self.forget_replaced(status.as_ref());
         self.guide_lights
             .reported(self.status.as_ref(), status.as_ref());
         self.tune.reported(status.as_ref());
@@ -422,6 +417,44 @@ impl App {
         }
         self.fix_selection();
         self.sync_input();
+    }
+
+    /// Another instance of a service: its objects may have the same paths,
+    /// but nothing begun with the old one is meant for them. What belongs to
+    /// a controller of the other service stays.
+    fn forget_replaced(&mut self, new: Option<&Status>) {
+        let old = self.status.as_ref();
+        let services = |s: Option<&Status>| {
+            let pads = s.and_then(|s| s.pads.as_ref()).map(|p| p.owner.clone());
+            (s.map(|s| s.owner.clone()), pads)
+        };
+        if services(old) == services(new) {
+            return;
+        }
+        let owner = |s: Option<&Status>, path: &str| {
+            let c = s?.controller_by_path(path)?;
+            Some(c.owner.clone()).filter(|o| !o.is_empty())
+        };
+        let stays = |path: &str| owner(old, path).is_some() && owner(old, path) == owner(new, path);
+        let driver_stays = services(old).0 == services(new).0;
+        let dialog = match &self.dialog {
+            None | Some(Dialog::Help { .. }) => true,
+            Some(Dialog::Idle { .. }) => driver_stays,
+            Some(
+                Dialog::Rename { path, .. }
+                | Dialog::Disconnect { path, .. }
+                | Dialog::GuideLight { path, .. }
+                | Dialog::Chatpad { path, .. }
+                | Dialog::Deadzones { path, .. },
+            ) => stays(path),
+        };
+        let undo = self.tune_undo.as_ref().is_some_and(|(p, _)| stays(p));
+        if !dialog {
+            self.dialog = None;
+        }
+        if !undo {
+            self.tune_undo = None;
+        }
     }
 
     /// Drop what belongs to the service instance that was: dialogs about its
@@ -458,6 +491,13 @@ impl App {
                 Some(ControllerState::Failed) => (Level::Bad, Some(controller.path.clone()), true),
                 _ => (Level::Info, Some(controller.path.clone()), false),
             },
+            // Connected from the start, so no change of its state follows.
+            Event::ControllerAdded { controller }
+                if controller.is_without_receiver()
+                    && controller.state() == Some(ControllerState::Connected) =>
+            {
+                (Level::Good, Some(controller.path.clone()), true)
+            }
             Event::ControllerAdded { controller } | Event::ControllerIdentified { controller } => {
                 (Level::Info, Some(controller.path.clone()), false)
             }
@@ -472,7 +512,8 @@ impl App {
                 (if ok { Level::Good } else { Level::Warn }, None, true)
             }
             Event::ServiceStopped => (Level::Warn, None, true),
-            Event::ServiceStarted { .. } => (Level::Info, None, false),
+            Event::PadsStopped => (Level::Warn, None, true),
+            Event::ServiceStarted { .. } | Event::PadsStarted { .. } => (Level::Info, None, false),
             Event::PairingStarted { .. } | Event::PairingStopped { .. } => {
                 (Level::Info, None, false)
             }
@@ -518,6 +559,13 @@ impl App {
     /// chose is found again by its ID when it comes back as a new object.
     fn fix_selection(&mut self) {
         let controllers = self.controllers();
+        // Several of one model can share an ID: the one shown stays then.
+        let same = self.selected_controller().filter(|c| {
+            self.selected_id
+                .as_ref()
+                .is_none_or(|id| id.is_empty() || *id == c.id)
+        });
+        let same = same.map(|c| c.path.clone());
         let chosen = self
             .selected_id
             .as_ref()
@@ -534,7 +582,7 @@ impl App {
             .filter(|p| controllers.iter().any(|c| &c.path == *p))
             .cloned();
         let first = controllers.first().map(|c| c.path.clone());
-        self.selected = chosen.or(current).or(first);
+        self.selected = same.or(chosen).or(current).or(first);
         // The first controller seen is the user's choice until they move.
         if self.selected_id.is_none() {
             self.selected_id = self
@@ -689,10 +737,10 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Char('p') => {
-                let r = self.receiver()?.clone();
-                if self.lacks(features::PAIRING, now) {
+                if self.lacks(features::PAIRING, false, now) {
                     return None;
                 }
+                let r = self.receiver()?.clone();
                 if !r.is_ready() {
                     self.toast(
                         format!("Cannot pair: {}", wording::receiver_title(&r)),
@@ -719,7 +767,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 let c = self.selected_controller()?.clone();
-                if self.lacks(features::RUMBLE, now) {
+                if self.lacks(features::RUMBLE, true, now) {
                     return None;
                 }
                 if c.state() != Some(ControllerState::Connected) {
@@ -744,7 +792,7 @@ impl App {
             }
             KeyCode::Char('n') => {
                 let c = self.selected_controller()?.clone();
-                if self.lacks(features::NAMES, now) {
+                if self.lacks(features::NAMES, true, now) {
                     return None;
                 }
                 if let Some(why) = wording::no_settings(self.status.as_ref()?, &c) {
@@ -789,7 +837,7 @@ impl App {
                 let s = self.status.as_ref()?;
                 // Without a feature list, no profiles is the sign that the
                 // driver keeps none, also before the ID is known.
-                let why = if s.features.is_none() && c.profiles.is_empty() {
+                let why = if s.for_controller(&c).features.is_none() && c.profiles.is_empty() {
                     Some("this driver keeps no profiles")
                 } else {
                     wording::no_profiles(s, &c)
@@ -848,7 +896,7 @@ impl App {
             }
             KeyCode::Char('x') => {
                 let c = self.selected_controller()?.clone();
-                if self.lacks(features::POWER_OFF, now) {
+                if self.lacks(features::POWER_OFF, true, now) {
                     return None;
                 }
                 self.dialog = Some(Dialog::Disconnect {
@@ -1044,12 +1092,25 @@ impl App {
         }
     }
 
-    /// Whether the driver lacks `feature`; then a toast says so.
-    fn lacks(&mut self, feature: &str, now: Instant) -> bool {
-        let why = self
-            .status
-            .as_ref()
-            .and_then(|s| wording::not_offered(s, feature));
+    /// The service of the selected controller, with what this controller
+    /// offers; else the driver service.
+    fn chosen_service(&self) -> Option<Status> {
+        let s = self.status.as_ref()?;
+        Some(match self.selected_controller() {
+            Some(c) => s.for_controller(c),
+            None => s.clone(),
+        })
+    }
+
+    /// Whether the driver lacks `feature`, for the selected controller or
+    /// itself; then a toast says so.
+    fn lacks(&mut self, feature: &str, of_controller: bool, now: Instant) -> bool {
+        let service = if of_controller {
+            self.chosen_service()
+        } else {
+            self.status.clone()
+        };
+        let why = service.and_then(|s| wording::not_offered(&s, feature));
         if let Some(why) = why {
             self.toast(wording::sentence(why), Level::Warn, now);
         }
@@ -1057,9 +1118,14 @@ impl App {
     }
 
     /// Why the running driver has no use for `key` (as the key line and the
-    /// help name it), whatever controller is selected; `None` when it has.
+    /// help name it); `None` when it has. The keys for a controller depend on
+    /// what the service offers for the selected one.
     pub fn key_off(&self, key: &str) -> Option<&'static str> {
-        let s = self.status.as_ref()?;
+        let s = &if matches!(key, "p" | "w" | "s") {
+            self.status.clone()?
+        } else {
+            self.chosen_service()?
+        };
         let not = |feature| wording::not_offered(s, feature);
         match key {
             "p" => not(features::PAIRING),
@@ -1087,7 +1153,7 @@ impl App {
 
     /// Why the running driver cannot change `row` of the Tune view.
     pub fn tune_row_off(&self, row: TuneRow) -> Option<&'static str> {
-        let s = self.status.as_ref()?;
+        let s = &self.chosen_service()?;
         match row {
             TuneRow::GuideLight => wording::not_offered(s, features::GUIDE_LED),
             TuneRow::Setting(setting) => wording::setting_not_offered(s, setting),
@@ -1345,7 +1411,10 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn status(controllers: Vec<Controller>) -> Status {
+    pub(crate) fn status(mut controllers: Vec<Controller>) -> Status {
+        for c in &mut controllers {
+            c.owner = ":1.1".into();
+        }
         Status {
             controller_wake: "on".into(),
             idle_power_off: None,
@@ -1364,6 +1433,7 @@ pub(crate) mod tests {
                 ..Receiver::default()
             }],
             owner: ":1.1".into(),
+            ..Status::default()
         }
     }
 
@@ -2040,6 +2110,7 @@ pub(crate) mod tests {
         // The restart falls between two reads: the same path, a new owner.
         let mut s = status(vec![tunable(1)]);
         s.owner = ":1.2".into();
+        s.receivers[0].controllers[0].owner = ":1.2".into();
         s.features = Some(Vec::new());
         app.on_events(&[], Some(s), "12:00:01", now);
         assert_eq!(app.dialog, None);

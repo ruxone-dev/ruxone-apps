@@ -236,6 +236,13 @@ pub fn draw(f: &mut Frame<'_>, app: &App, theme: Theme, now: Instant) {
     }
 }
 
+/// A controller is there that needs no receiver, and none is plugged in.
+fn without_receiver(app: &App) -> bool {
+    app.status
+        .as_ref()
+        .is_some_and(Status::does_without_receiver)
+}
+
 fn receiver_dot(app: &App, theme: Theme) -> Span<'static> {
     let level = match app.receiver().and_then(|r| r.state()) {
         Some(ReceiverState::Ready) => Level::Good,
@@ -262,6 +269,8 @@ fn draw_header(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, narrow: b
     }
     let mut right = Vec::new();
     match (&app.link, app.receiver()) {
+        (Link::Up, _) if without_receiver(app) => right.push(Span::raw("cable")),
+        (Link::NoController, _) => right.push(Span::raw("no controller")),
         (Link::Up, Some(r)) => {
             right.push(receiver_dot(app, theme));
             let mut text = wording::receiver_title(r).to_owned();
@@ -462,10 +471,18 @@ fn draw_setup(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, facts: &Fa
 /// Title and text of a state that blocks the normal views.
 fn blocking(app: &App) -> Option<(String, String)> {
     if let Some((title, mut text)) = app.link.problem() {
-        if app.link == Link::NoService {
+        if app.link.is_without_driver() {
             text.push_str("\n\nPress d for the driver setup: what is installed, and what fits.");
         }
         return Some((title, text));
+    }
+    // It can be used, whatever the receiver does.
+    if app
+        .status
+        .as_ref()
+        .is_some_and(|s| !s.without_receiver.is_empty())
+    {
+        return None;
     }
     let Some(r) = app.receiver() else {
         return Some((
@@ -563,7 +580,16 @@ fn controller_list(app: &App, theme: Theme, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     // Marker (2) + label + space + the longest state ("connecting (slow)").
     let label_w = usize::from(width.saturating_sub(20)).max(10);
-    for c in app.controllers() {
+    let controllers = app.controllers();
+    // Grouped only while there is more than the receiver.
+    let grouped = controllers.iter().any(|c| c.is_without_receiver());
+    let mut group = None;
+    for c in controllers {
+        let on = wording::connection(c);
+        if grouped && group != Some(on) {
+            group = Some(on);
+            lines.push(Line::styled(format!(" {on}"), theme.dim()));
+        }
         let sel = app.selected.as_deref() == Some(c.path.as_str());
         let label = fit(&wording::controller_short_title(c), label_w);
         let pad = " ".repeat(label_w.saturating_sub(label.width()) + 1);
@@ -735,7 +761,11 @@ fn idle_line(app: &App, theme: Theme) -> Option<Line<'static>> {
 
 fn draw_receiver(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect) {
     let mut lines = Vec::new();
-    if let (Some(s), Some(r)) = (app.status.as_ref(), app.receiver()) {
+    if without_receiver(app) {
+        lines.push(Line::raw(format!(" {}", wording::RECEIVER_NOT_NEEDED)));
+        lines.extend(wake_line(app, theme));
+        lines.extend(idle_line(app, theme));
+    } else if let (Some(s), Some(r)) = (app.status.as_ref(), app.receiver()) {
         if r.product_id != 0 {
             lines.push(Line::raw(format!(
                 " {:04x}:{:04x} Xbox Wireless Adapter",
@@ -869,13 +899,24 @@ fn draw_controller(
     if let Some(help) = wording::controller_help(c) {
         lines.extend(note(help, inner.width, theme));
     }
+    if c.is_without_receiver() {
+        lines.push(row("Connection", wording::connection(c)));
+        let shared = app
+            .status
+            .as_ref()
+            .and_then(|s| wording::shared_settings(s, c));
+        if let Some(shared) = shared {
+            lines.extend(note(shared, inner.width, theme));
+        }
+    }
     if c.connected_since != 0 {
         lines.push(row(
             "Connected",
             wording::duration_since(c.connected_since, now_us()),
         ));
     }
-    let status = app.status.as_ref();
+    let service = app.status.as_ref().map(|s| s.for_controller(c));
+    let status = service.as_ref();
     if status.is_some_and(Status::has_battery) {
         lines.push(row("Battery", wording::battery_value(c)));
     }
@@ -996,7 +1037,9 @@ fn short_time(t: &str) -> &str {
 fn input_problem(app: &App, c: &Controller) -> Option<String> {
     if c.input_device.is_empty() {
         let status = app.status.as_ref();
-        if let Some(why) = status.and_then(|s| wording::not_offered(s, features::INPUT)) {
+        if let Some(why) =
+            status.and_then(|s| wording::not_offered(&s.for_controller(c), features::INPUT))
+        {
             return Some(format!("{}.", wording::sentence(why)));
         }
         return Some(if c.state() == Some(ControllerState::Connected) {
@@ -1121,6 +1164,13 @@ fn draw_tune(f: &mut Frame<'_>, app: &App, theme: Theme, area: Rect, narrow: boo
         ),
         Some(why) => Line::styled(format!(" Cannot tune: {why}."), theme.dim()),
         None if app.tune.waiting(&c.path) => Line::styled(" Saving…", theme.dim()),
+        None if app
+            .status
+            .as_ref()
+            .is_some_and(|s| wording::first_setting(s, c).is_some()) =>
+        {
+            Line::styled(" With its first setting it reconnects once.", theme.dim())
+        }
         None => Line::styled(" Saved for this controller.", theme.dim()),
     };
     let block = theme.panel(format!("Tune · {}", wording::controller_title(c)), true);
@@ -1544,7 +1594,11 @@ fn driver_lines(s: &Status) -> Vec<Line<'static>> {
         };
         lines.push(row(
             &label,
-            format!("{:04x}:{:04x}  {}", r.vendor_id, r.product_id, r.state),
+            if r.is_present() || !s.does_without_receiver() {
+                format!("{:04x}:{:04x}  {}", r.vendor_id, r.product_id, r.state)
+            } else {
+                wording::RECEIVER_NOT_NEEDED.into()
+            },
         ));
         if !r.state_detail.is_empty() {
             lines.push(row("Detail", r.state_detail.clone()));
@@ -1576,6 +1630,30 @@ fn driver_lines(s: &Status) -> Vec<Line<'static>> {
                 format!("{}  {}", c.slot, wording::controller_title(c)),
             ));
         }
+    }
+    if let Some(p) = &s.pads {
+        for c in &s.without_receiver {
+            lines.push(row(
+                wording::connection(c),
+                format!("{}  {}", c.driver, wording::controller_title(c)),
+            ));
+        }
+        lines.push(row(
+            "Service",
+            format!(
+                "{} {}, interface {}",
+                p.backend, p.backend_version, p.interface_version
+            ),
+        ));
+        if p.stale {
+            lines.push(row("Problem", wording::PADS_STALE));
+        }
+    }
+    if let Some(e) = &s.driver_problem {
+        lines.push(row("Problem", e.to_string()));
+    }
+    if !s.driver_runs() {
+        return lines;
     }
     lines.push(row(
         "Driver",
@@ -1719,7 +1797,7 @@ fn key_line(app: &App, theme: Theme, narrow: bool, width: u16) -> Line<'static> 
             View::Advanced => {
                 v.extend([("PgUp/PgDn", "scroll"), ("f", "follow"), ("e", "export")]);
             }
-            _ if app.link == Link::NoService => v.push(("d", "driver setup")),
+            _ if app.link.is_without_driver() => v.push(("d", "driver setup")),
             _ if blocking(app).is_some() => {}
             View::Test => v.extend([("↑↓", "select"), ("r", "rumble")]),
             View::Tune => v.extend([
@@ -2072,6 +2150,95 @@ pub(crate) mod tests {
                 assert!(out.contains("in its name."), "{height}: {out}");
             }
         }
+    }
+
+    /// `controllers` on a cable, beside the state of the driver service.
+    fn with_cable(mut s: ruxone_client::Status, controllers: Vec<Controller>) -> App {
+        s.pads = Some(ruxone_client::Pads {
+            backend: "ruxone-pads".into(),
+            interface_version: "1.19".into(),
+            owner: ":1.9".into(),
+            ..ruxone_client::Pads::default()
+        });
+        s.without_receiver = controllers;
+        for c in &mut s.without_receiver {
+            c.path = c.path.replace("Manager1", "Pads1");
+            c.connection = "cable".into();
+            c.driver = "xpad".into();
+            c.owner = ":1.9".into();
+            c.features = Some(vec!["input".into(), "names".into(), "serial".into()]);
+        }
+        let mut app = App::new();
+        app.on_events(&[], Some(s), "10:00:00", Instant::now());
+        app
+    }
+
+    #[test]
+    fn a_controller_on_a_cable_needs_no_receiver() {
+        let alone = ruxone_client::Status {
+            features: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut unplugged = status(vec![]);
+        unplugged.receivers[0].state = "absent".into();
+        for (s, width) in [(alone.clone(), 120), (alone.clone(), 60), (unplugged, 120)] {
+            let out = render(&with_cable(s, vec![pad(1, "Desk", "connected")]), width, 40);
+            assert!(out.contains("Desk"), "{out}");
+            assert!(out.contains("Connection  Cable"), "{out}");
+            assert!(!out.contains("not running"), "{out}");
+            assert!(!out.contains("No receiver"), "{out}");
+        }
+        let out = render(&with_cable(alone, vec![]), 120, 40);
+        assert!(out.contains("No controller connected"), "{out}");
+        assert!(out.contains("USB cable"), "{out}");
+    }
+
+    #[test]
+    fn both_kinds_are_grouped_and_each_has_its_own_keys() {
+        let now = Instant::now();
+        let mut s = status(vec![pad(1, "Couch", "connected")]);
+        s.interface_version = "1.19".into();
+        let mut app = with_cable(s, vec![pad(1, "Desk", "connected")]);
+        app.status.as_mut().unwrap().without_receiver[0].id = "ab".repeat(16);
+        let out = render(&app, 120, 40);
+        let at = |what: &str| out.find(what).unwrap_or_else(|| panic!("{what}: {out}"));
+        assert!(
+            at("▸ Couch") < at(" Cable") && at(" Cable") < at("  Desk"),
+            "{out}"
+        );
+        assert_eq!(app.key_off("x"), None);
+        app.on_key(key(KeyCode::Down), now);
+        assert_eq!(app.selected_controller().unwrap().name, "Desk");
+        assert!(app.key_off("x").is_some() && app.key_off("p").is_none());
+        // The receiver's driver restarts under an open dialog.
+        app.on_key(key(KeyCode::Char('n')), now);
+        let mut next = app.status.clone().unwrap();
+        next.owner = ":1.2".into();
+        app.on_events(&[], Some(next.clone()), "10:00:01", now);
+        assert!(matches!(app.dialog, Some(Dialog::Rename { .. })));
+        next.pads = None;
+        next.without_receiver.clear();
+        app.on_events(&[], Some(next), "10:00:02", now);
+        assert!(app.dialog.is_none());
+    }
+
+    /// Two of a model without serial numbers have one ID.
+    #[test]
+    fn controllers_with_one_id_can_each_be_chosen() {
+        let mut app = with_cable(
+            status(vec![]),
+            vec![pad(1, "", "connected"), pad(2, "", "connected")],
+        );
+        for c in &mut app.status.as_mut().unwrap().without_receiver {
+            c.id = "ab".repeat(16);
+        }
+        let s = app.status.clone();
+        app.on_events(&[], s.clone(), "10:00:00", Instant::now());
+        app.on_key(key(KeyCode::Down), Instant::now());
+        let chosen = app.selected.clone();
+        app.on_events(&[], s, "10:00:00", Instant::now());
+        assert_eq!(app.selected, chosen);
+        assert!(chosen.unwrap().ends_with("controller2"));
     }
 
     #[test]

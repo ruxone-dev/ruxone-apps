@@ -586,16 +586,24 @@ fn begun_steps_stay_until_the_service_answers() {
     use crate::Link::{NoService, Up};
     let r = Recorded::new("begun", ARCH, "7.3.9-arch1-1");
     let mut begun = Begun::default();
-    begun.follow(&NoService, &r.facts());
+    begun.follow(&NoService, None, &r.facts());
     assert!(begun.stands_in(&NoService) && !begun.stands_in(&Up));
     let first = r.facts().advice();
     r.file("usr/src/ruxone-0.2.0/dkms.conf", "");
     let facts = r.facts();
-    begun.follow(&NoService, &facts);
+    begun.follow(&NoService, None, &facts);
     assert_ne!(facts.advice(), first);
     assert_eq!(begun.advice(&facts), first);
-    begun.follow(&Up, &facts);
-    begun.follow(&NoService, &facts);
+    // A controller on a cable is no sign of a driver.
+    let pads = crate::Status {
+        pads: Some(crate::Pads::default()),
+        ..crate::Status::default()
+    };
+    begun.follow(&Up, Some(&pads), &facts);
+    begun.follow(&crate::Link::NoController, Some(&pads), &facts);
+    assert_eq!(begun.advice(&facts), first);
+    begun.follow(&Up, Some(&crate::Status::default()), &facts);
+    begun.follow(&NoService, None, &facts);
     assert!(!begun.stands_in(&NoService), "installed, so no setup");
     assert_eq!(begun.advice(&facts), facts.advice());
 }
@@ -607,17 +615,17 @@ fn old_facts_begin_nothing() {
     let r = Recorded::new("old", ARCH, "7.3.9-arch1-1");
     let before = r.facts();
     let mut begun = Begun::default();
-    begun.follow(&NoService, &before);
-    begun.follow(&Up, &before);
-    begun.follow(&NoService, &before);
+    begun.follow(&NoService, None, &before);
+    begun.follow(&Up, Some(&crate::Status::default()), &before);
+    begun.follow(&NoService, None, &before);
     assert!(!begun.stands_in(&NoService));
     r.file("usr/bin/ruxone-usd", "");
     begun.facts_read();
-    begun.follow(&NoService, &r.facts());
+    begun.follow(&NoService, None, &r.facts());
     assert!(!begun.stands_in(&NoService));
     // Removed: setup again, once that was read.
     begun.facts_read();
-    begun.follow(&NoService, &before);
+    begun.follow(&NoService, None, &before);
     assert!(begun.stands_in(&NoService));
 }
 
@@ -626,7 +634,7 @@ fn begun_follows_the_adapter_and_keeps_only_steps() {
     use crate::Link::NoService;
     let r = Recorded::new("later", ARCH, "7.3.9-arch1-1");
     let mut begun = Begun::default();
-    begun.follow(&NoService, &r.facts());
+    begun.follow(&NoService, None, &r.facts());
     r.file("usr/src/ruxone-0.2.0/dkms.conf", "");
     r.receiver("02fe", None);
     let advice = begun.advice(&r.facts());
@@ -637,10 +645,10 @@ fn begun_follows_the_adapter_and_keeps_only_steps() {
     let r = Recorded::new("keep", ARCH, "7.3.9-arch1-1");
     r.file("sys/module/xone_dongle/x", "");
     let mut begun = Begun::default();
-    begun.follow(&NoService, &r.facts());
+    begun.follow(&NoService, None, &r.facts());
     assert!(begun.stands_in(&NoService));
     r.file("usr/bin/ruxone-usd", "");
-    begun.follow(&NoService, &r.facts());
+    begun.follow(&NoService, None, &r.facts());
     assert!(!begun.stands_in(&NoService));
     assert_eq!(begun.advice(&r.facts()).title, "ruxone-us is installed");
 }

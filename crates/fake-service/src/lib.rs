@@ -28,7 +28,9 @@ use ruxone_ipc::server::{Authorization, Config, Handle, KernelFeatures, Server, 
 use ruxone_ipc::trigger_rumble::TriggerRumble;
 use ruxone_ipc::tuning::TuningStore;
 use ruxone_ipc::wake::WakeSetting;
-use ruxone_ipc::{ControllerInfo, ControllerState, IdInfo, ReceiverInfo, ReceiverState, Snapshot};
+use ruxone_ipc::{
+    ControllerInfo, ControllerState, IdInfo, ReceiverInfo, ReceiverState, Role, Snapshot,
+};
 use zbus::blocking::connection::Builder;
 
 pub use calls::{Call, CallLog};
@@ -318,6 +320,7 @@ pub struct FakeService {
     socket: Option<PathBuf>,
     server: Option<Server>,
     kernel: Option<Kernel>,
+    role: Role,
 }
 
 impl FakeService {
@@ -328,7 +331,7 @@ impl FakeService {
         initial: Snapshot,
         behaviour: Behaviour,
     ) -> Result<Self, StartError> {
-        Self::serve(address, initial, behaviour, None)
+        Self::serve(address, initial, behaviour, None, Role::Receivers)
     }
 
     /// [`Self::start`] as the kernel service, with a driver that has only
@@ -339,7 +342,19 @@ impl FakeService {
         behaviour: Behaviour,
         kernel: Kernel,
     ) -> Result<Self, StartError> {
-        Self::serve(address, initial, behaviour, Some(kernel))
+        Self::serve(address, initial, behaviour, Some(kernel), Role::Receivers)
+    }
+
+    /// `ruxone-pads`: the service for controllers without a receiver, under
+    /// its own name. Give them an origin, as [`on_cable`] does.
+    pub fn start_pads(
+        address: Option<&str>,
+        initial: Snapshot,
+        behaviour: Behaviour,
+    ) -> Result<Self, StartError> {
+        use features::{INPUT, RUMBLE, RUMBLE_STRENGTH, SERIAL};
+        let kernel = Kernel::new("ruxone-pads", &[INPUT, RUMBLE, RUMBLE_STRENGTH, SERIAL]);
+        Self::serve(address, initial, behaviour, Some(kernel), Role::Pads)
     }
 
     fn serve(
@@ -347,7 +362,9 @@ impl FakeService {
         initial: Snapshot,
         behaviour: Behaviour,
         kernel: Option<Kernel>,
+        role: Role,
     ) -> Result<Self, StartError> {
+        let pads = role == Role::Pads;
         let builder = match address {
             Some(a) => Builder::address(a)?,
             None => Builder::session()?,
@@ -364,31 +381,33 @@ impl FakeService {
                 .as_ref()
                 .map_or_else(|| "ruxone-us".into(), |k| k.backend.clone()),
             backend_version: "0.1.0-fake".into(),
-            supported_products: vec![0x02fe],
+            supported_products: if pads { Vec::new() } else { vec![0x02fe] },
             names: NameStore::in_memory(),
-            controller_wake: Some(WakeSetting::in_memory(true)),
-            idle_power_off: Some(
+            controller_wake: (!pads).then(|| WakeSetting::in_memory(true)),
+            idle_power_off: (!pads).then(|| {
                 behaviour
                     .idle_fixed
-                    .map_or_else(IdleSetting::in_memory, IdleSetting::fixed),
-            ),
-            trigger_rumble: Some(TriggerRumble::in_memory()),
-            chatpads: Some(Chatpads::in_memory()),
+                    .map_or_else(IdleSetting::in_memory, IdleSetting::fixed)
+            }),
+            trigger_rumble: (!pads).then(TriggerRumble::in_memory),
+            chatpads: (!pads).then(Chatpads::in_memory),
             tuning: Some(tuning.clone()),
             firmware: socket.clone(),
         };
         let server = match &kernel {
             None => Server::serve(builder, config, Authorization::Open, true)?,
-            Some(k) => Server::serve_kernel(
-                builder,
-                config,
-                Authorization::Open,
-                true,
-                KernelFeatures {
+            Some(k) => {
+                let offers = KernelFeatures {
                     tokens: k.features.iter().cloned().collect::<HashSet<_>>(),
-                    lights: Some(tuning),
-                },
-            )?,
+                    lights: (!pads).then_some(tuning),
+                };
+                let serve = if pads {
+                    Server::serve_pads
+                } else {
+                    Server::serve_kernel
+                };
+                serve(builder, config, Authorization::Open, true, offers)?
+            }
         };
         let next_key = initial.controllers.iter().map(|c| c.key).max().unwrap_or(0) + 1;
         let backend = Arc::new(Mutex::new(Backend {
@@ -457,6 +476,7 @@ impl FakeService {
             socket,
             server: Some(server),
             kernel,
+            role,
         })
     }
 
@@ -556,7 +576,7 @@ impl Drop for FakeService {
         if let Some(server) = self.server.take() {
             // The bus would free the name some time after the connection closes,
             // too late for a test that starts the next service at once.
-            let _ = server.connection().release_name(ruxone_ipc::BUS_NAME);
+            let _ = server.connection().release_name(self.role.bus_name());
         }
         if let Some(socket) = &self.socket {
             let _ = std::fs::remove_file(socket);
@@ -761,6 +781,49 @@ pub fn connected(key: u64, slot: u8, product_id: u16) -> ControllerInfo {
         paired: false,
         input_device: std::env::var("RUXONE_FAKE_INPUT").unwrap_or_default(),
         ..ControllerInfo::default()
+    }
+}
+
+/// `pad` on a cable, run by `xpad` and offered by [`FakeService::start_pads`]:
+/// tuned like any other, or only listed, as one with a layout that the
+/// service does not know.
+pub fn on_cable(pad: ControllerInfo, tunable: bool) -> ControllerInfo {
+    let known = [features::INPUT, features::RUMBLE, features::NAMES];
+    let mut list = known.to_vec();
+    if pad.id.as_ref().is_some_and(|id| id.stable) {
+        list.push(features::SERIAL);
+    }
+    if tunable {
+        list.extend([
+            features::RUMBLE_STRENGTH,
+            features::TUNING,
+            features::PROFILES,
+            features::BUTTON_MAP,
+            features::PREVIEW,
+        ]);
+    }
+    ControllerInfo {
+        slot: 0,
+        firmware: None,
+        battery: None,
+        origin: Some(ruxone_ipc::Origin {
+            connection: ruxone_ipc::connection::CABLE,
+            driver: "xpad",
+            features: list,
+        }),
+        ..pad
+    }
+}
+
+/// A Series S that can be tuned and an Elite 2 that is only listed, both on
+/// a cable.
+pub fn cable() -> Snapshot {
+    Snapshot {
+        controllers: vec![
+            on_cable(connected(3, 0, 0x0b12), true),
+            on_cable(connected(4, 0, 0x0b00), false),
+        ],
+        ..Snapshot::default()
     }
 }
 

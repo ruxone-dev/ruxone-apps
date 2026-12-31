@@ -192,6 +192,7 @@ fn receive(msg: Msg, client: &Client, tx: &Sender<Msg>, app: &mut App) {
     let now = Instant::now();
     match msg {
         Msg::Service(Update::State(events, status)) => {
+            let status = status.map(|s| *s);
             app.on_events(&events, status, &clock(), now);
         }
         Msg::Service(Update::Down(link)) => app.set_link(link),

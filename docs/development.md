@@ -11,6 +11,16 @@
 | `crates/notify` (`ruxone-notify`) | Desktop notifications as a systemd user service (`data/systemd/ruxone-notify.service`): pairing done or timed out, receiver removed, firmware missing, driver error (at most one per 10 min), authentication failed, battery low (or critical, once a driver reports it), with "Download firmware…" where the desktop app is installed; connect/disconnect off by default. |
 | `crates/fake-service` | Development only, never packaged: serves the interface with scripted scenarios (`two-pads`, `low-battery`, `busy`, `no-firmware`, …), so the apps can be tried without a receiver; `--backend` and `--features` serve as `ruxoned` does with a kernel driver that has only some features. |
 
+### Two services
+
+`Client::status` reads the driver service `org.ruxone.Manager1` and `org.ruxone.Pads1`, and makes one `Status` of both. Either can be missing, come, go or restart without a change for the other's controllers.
+
+- **What a controller can do** depends on its service and on itself: ask `Status::for_controller(c)`, never the `Status` as a whole. The functions of `wording` that take a controller do so.
+- **Is the driver running?** `Status::driver_runs`. A `Status` can be there without it. `Link::Up` means that there is something to show, `Link::NoController` that only `ruxone-pads` runs and has no controller.
+- **On cable and receiver at once,** a controller is listed once, on the cable. It is recognised by its `Id`, but only if `serial` is in the cable controller's features: else the `Id` stands for a model.
+- **Two controllers can have one `Id`** when they are of one model and have no serial number. Tell them apart by path. `ruxonectl` cannot name one of them.
+- **A service that does not answer** (the driver within 5 s, `ruxone-pads` within 2 s) cannot hide the other. While an app follows them, it is shown as it was last read and asked again every 5 s; `Status::driver_problem` and `Pads::stale` say so. A read is an error only if neither service has a state to show.
+
 ## Installed files
 
 | Installed paths | Purpose |
@@ -77,6 +87,8 @@ The service refuses the rest, as `ruxoned` does. It adds `names` with `serial`, 
 
 `ruxone-fake-service versions` has interface 1.15 and one controller with an old firmware, a hardware version and a link without encryption. It accepts every change and makes none.
 
+`ruxone-fake-service cable` is `ruxone-pads`: it has the bus name `org.ruxone.Pads1`, a Series S that can be tuned and an Elite 2 that is only listed. It runs alone or beside another fake service.
+
 `ruxone-fake-service cycle` steps the receiver through every state; `RUXONE_FAKE_INPUT=/dev/input/eventN` gives the fake controllers an input device for the Test view.
 
 ### Driver setup
@@ -109,7 +121,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The workspace depends on the `ruxone-ipc` crate of a sibling `../ruxone-us` checkout. At run time the apps also work with an older driver service: the input test needs 1.1, `ruxonectl wake` 1.3, trigger rumble 1.6; several receivers are shown with 1.7, tuning and the kept Guide light need 1.8, profiles and button remapping 1.9, the list of what the driver offers 1.10, identify 1.11, the firmware download 1.12, the idle time 1.13, the note about a link without encryption 1.14, the full firmware version and the hardware version 1.15, the Chatpad switch 1.16, the strength of a curve 1.18, swapped sticks and the profile button 1.19. Tests that need a bus start a private `dbus-daemon` and are skipped when it is not installed; the desktop app's window test also needs a display and is skipped without one. `RUXONE_REQUIRE_DBUS=1 RUXONE_REQUIRE_DISPLAY=1 xvfb-run -a cargo test --workspace` runs them all without a desktop and fails instead of skipping.
+The workspace depends on the `ruxone-ipc` crate of a sibling `../ruxone-us` checkout. At run time the apps also work with an older driver service: the input test needs 1.1, `ruxonectl wake` 1.3, trigger rumble 1.6; several receivers are shown with 1.7, tuning and the kept Guide light need 1.8, profiles and button remapping 1.9, the list of what the driver offers 1.10, identify 1.11, the firmware download 1.12, the idle time 1.13, the note about a link without encryption 1.14, the full firmware version and the hardware version 1.15, the Chatpad switch 1.16, a feature list for each controller 1.17, the strength of a curve 1.18, controllers without a receiver, swapped sticks and the profile button 1.19. Tests that need a bus start a private `dbus-daemon` and are skipped when it is not installed; the desktop app's window test also needs a display and is skipped without one. `RUXONE_REQUIRE_DBUS=1 RUXONE_REQUIRE_DISPLAY=1 xvfb-run -a cargo test --workspace` runs them all without a desktop and fails instead of skipping.
 
 `Check` on GitHub runs the same with both variables on every pull request and every push to `main`.
 
