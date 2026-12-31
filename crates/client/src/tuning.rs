@@ -17,6 +17,8 @@ use crate::model::Props;
 
 /// The interface minor version that has the strength of a curve.
 pub const CURVE_STRENGTH_SINCE: u32 = 18;
+/// The one that can swap the sticks.
+pub const SWAP_STICKS_SINCE: u32 = 19;
 
 /// A stick's response curve after the deadzones.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -100,6 +102,7 @@ impl Serialize for Setting {
 pub enum Group {
     LeftStick,
     RightStick,
+    BothSticks,
     Triggers,
 }
 
@@ -108,6 +111,7 @@ impl Group {
         match self {
             Group::LeftStick => "Left stick",
             Group::RightStick => "Right stick",
+            Group::BothSticks => "Both sticks",
             Group::Triggers => "Triggers and rumble",
         }
     }
@@ -135,6 +139,7 @@ pub enum Setting {
     RightCurve,
     RightCurveStrength,
     RightInvertY,
+    SwapSticks,
     LeftTriggerStart,
     LeftTriggerEnd,
     RightTriggerStart,
@@ -143,7 +148,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 15] = [
+    pub const ALL: [Setting; 16] = [
         Setting::LeftInner,
         Setting::LeftOuter,
         Setting::LeftCurve,
@@ -154,6 +159,7 @@ impl Setting {
         Setting::RightCurve,
         Setting::RightCurveStrength,
         Setting::RightInvertY,
+        Setting::SwapSticks,
         Setting::LeftTriggerStart,
         Setting::LeftTriggerEnd,
         Setting::RightTriggerStart,
@@ -174,6 +180,7 @@ impl Setting {
             Setting::RightCurve => "right-curve",
             Setting::RightCurveStrength => "right-curve-strength",
             Setting::RightInvertY => "right-invert-y",
+            Setting::SwapSticks => "swap-sticks",
             Setting::LeftTriggerStart => "left-trigger-start",
             Setting::LeftTriggerEnd => "left-trigger-end",
             Setting::RightTriggerStart => "right-trigger-start",
@@ -220,6 +227,7 @@ impl Setting {
             RightInner | RightOuter | RightCurve | RightCurveStrength | RightInvertY => {
                 Group::RightStick
             }
+            SwapSticks => Group::BothSticks,
             _ => Group::Triggers,
         }
     }
@@ -233,6 +241,7 @@ impl Setting {
             LeftCurve | RightCurve => "Response curve",
             LeftCurveStrength | RightCurveStrength => "Curve strength",
             LeftInvertY | RightInvertY => "Invert Y",
+            SwapSticks => "Swap sticks",
             LeftTriggerStart => "Left trigger start",
             LeftTriggerEnd => "Left trigger end",
             RightTriggerStart => "Right trigger start",
@@ -252,6 +261,9 @@ impl Setting {
                 "How strong the curve is; no effect with Linear"
             }
             LeftInvertY | RightInvertY => "Up reads as down",
+            SwapSticks => {
+                "Games get the left stick as the right one and the other way round, without the clicks"
+            }
             LeftTriggerStart | RightTriggerStart => "Travel ignored at the start of the pull",
             LeftTriggerEnd | RightTriggerEnd => "From here on the trigger reads as fully pulled",
             Rumble => "Strength of a game's rumble",
@@ -265,7 +277,7 @@ impl Setting {
             LeftOuter | RightOuter | LeftCurveStrength | RightCurveStrength | LeftTriggerEnd
             | RightTriggerEnd | Rumble => TuneValue::Percent(100),
             LeftCurve | RightCurve => TuneValue::Curve(Curve::Linear),
-            LeftInvertY | RightInvertY => TuneValue::Switch(false),
+            LeftInvertY | RightInvertY | SwapSticks => TuneValue::Switch(false),
         }
     }
 
@@ -280,13 +292,14 @@ impl Setting {
         }
     }
 
-    /// Whether it came with [`CURVE_STRENGTH_SINCE`]. An older service
-    /// always uses the full curve, which is the default.
-    pub(crate) fn is_curve_strength(self) -> bool {
-        matches!(
-            self,
-            Setting::LeftCurveStrength | Setting::RightCurveStrength
-        )
+    /// The interface minor version it came with, if not with tuning
+    /// itself. An older service acts as if it had its default.
+    pub(crate) fn since(self) -> u32 {
+        match self {
+            Setting::LeftCurveStrength | Setting::RightCurveStrength => CURVE_STRENGTH_SINCE,
+            Setting::SwapSticks => SWAP_STICKS_SINCE,
+            _ => 0,
+        }
     }
 
     fn is_curve(self) -> bool {

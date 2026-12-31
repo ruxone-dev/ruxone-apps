@@ -30,8 +30,6 @@ pub struct Measuring {
     pub dialog: adw::AlertDialog,
     bar: gtk::ProgressBar,
     result: gtk::Label,
-    /// Around both, so one that is always shown.
-    child: gtk::Box,
     shown: RefCell<Option<View>>,
 }
 
@@ -68,7 +66,6 @@ impl Measuring {
             dialog,
             bar,
             result,
-            child,
             shown: RefCell::new(None),
         }
     }
@@ -109,7 +106,9 @@ impl Measuring {
             let spoken = done
                 .as_ref()
                 .map_or_else(|| text.clone(), |d| format!("{d}\n{text}"));
-            self.child
+            // Not from the box around the texts: Orca does not say that one.
+            self.dialog
+                .upcast_ref::<gtk::Widget>()
                 .announce(&spoken, gtk::AccessibleAnnouncementPriority::Medium);
         }
         self.result.set_label(&done.unwrap_or_default());

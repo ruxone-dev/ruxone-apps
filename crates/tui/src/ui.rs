@@ -1207,12 +1207,13 @@ fn draw_tune_about(
         ruxone_client::tuning::Group::RightStick => {
             Some((Setting::RightInner, Setting::RightOuter))
         }
-        ruxone_client::tuning::Group::Triggers => None,
+        ruxone_client::tuning::Group::BothSticks | ruxone_client::tuning::Group::Triggers => None,
     };
     let live = live_view(app, c);
     let side = match s.group() {
         ruxone_client::tuning::Group::LeftStick => Some(Stick::Left),
         ruxone_client::tuning::Group::RightStick => Some(Stick::Right),
+        ruxone_client::tuning::Group::BothSticks => None,
         ruxone_client::tuning::Group::Triggers => match s {
             Setting::LeftTriggerStart | Setting::LeftTriggerEnd => Some(Stick::Left),
             Setting::RightTriggerStart | Setting::RightTriggerEnd => Some(Stick::Right),
@@ -2264,6 +2265,18 @@ pub(crate) mod tests {
         assert!(last.contains("Saved for this controller"), "{last}");
         let old = with("1.17", at);
         assert!(!old.contains(" 35 %"), "{old}");
+        assert!(
+            old.contains("Cannot tune this: this driver is too old"),
+            "{old}"
+        );
+        // Swapped sticks came one version later.
+        let swap = TuneRow::Setting(Setting::SwapSticks);
+        let at = rows.iter().position(|r| *r == swap).unwrap_or(0);
+        let new = with("1.19", at);
+        assert!(new.contains("Both sticks"), "{new}");
+        assert!(new.contains("▸ Swap sticks"), "{new}");
+        assert!(new.contains("[ ] off"), "{new}");
+        let old = with("1.18", at);
         assert!(
             old.contains("Cannot tune this: this driver is too old"),
             "{old}"

@@ -33,6 +33,7 @@ const CSS_DARK: &str = "@define-color accent_color #ff7a45;";
 /// own is so faint that they blend into the window on a dark theme.
 const CSS_BASE: &str = "
 .event-log { padding: 12px; }
+.nav-heading { padding: 18px 14px 6px 14px; }
 .command { padding: 6px 6px 6px 12px; }
 .drawing-caption { font-variant-numeric: tabular-nums; }
 .pair-countdown { font-size: 2em; font-weight: 700; font-variant-numeric: tabular-nums; }

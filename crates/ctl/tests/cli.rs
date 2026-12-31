@@ -384,7 +384,7 @@ fn profiles_and_remap() {
     assert_eq!(code(&ctl(&bus, &["profile", &a, "add", " x"])), 2);
     assert_eq!(
         profiles(&a),
-        serde_json::json!({"profiles": ["Default", "Racing"], "active": "Default"})
+        serde_json::json!({"profiles": ["Default", "Racing"], "active": "Default", "button": "off"})
     );
     assert_eq!(code(&ctl(&bus, &["profile", &a, "next"])), 0);
     assert_eq!(profiles(&a)["active"], "Racing");
@@ -415,11 +415,16 @@ fn profiles_and_remap() {
         code(&ctl(&bus, &["profile", &a, "rename", "Racing", "Couch"])),
         0
     );
+    let button = |args: &[&str]| ctl(&bus, &[&["profile", &a, "button"], args].concat());
+    assert_eq!(button(&[]).stdout, b"off\n");
+    assert_eq!(code(&button(&["guide"])), 2);
+    assert_eq!(code(&button(&["view"])), 0);
+    assert_eq!(button(&[]).stdout, b"view\n");
     assert_eq!(code(&ctl(&bus, &["profile", &a, "remove", "Default"])), 2);
     assert_eq!(code(&ctl(&bus, &["profile", &a, "remove", "Couch"])), 0);
     assert_eq!(
         profiles(&a),
-        serde_json::json!({"profiles": ["Default"], "active": "Default"})
+        serde_json::json!({"profiles": ["Default"], "active": "Default", "button": "view"})
     );
     assert_eq!(code(&ctl(&bus, &["profile", "nobody"])), 7);
 }

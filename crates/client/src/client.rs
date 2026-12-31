@@ -360,6 +360,16 @@ impl Client {
         self.controller_call(controller, "RenameProfile", &(name, new_name))
     }
 
+    /// Let `button` select the next profile while Guide is held, or no
+    /// button with `off` (interface 1.19).
+    pub fn set_profile_button(
+        &self,
+        controller: &Controller,
+        button: &str,
+    ) -> Result<(), ClientError> {
+        self.controller_call(controller, "SetProfileButton", &(button,))
+    }
+
     /// Change buttons of the active profile (interface 1.9): pairs of
     /// button and the button whose key it sends, or `off`.
     pub fn set_button_map(

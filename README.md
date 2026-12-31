@@ -65,11 +65,13 @@ ruxonectl pair -r receiver1    # with several receivers: choose one (status show
 ruxonectl disconnect couch     # turn it off
 ruxonectl tune couch left-inner=15 rumble=70  # deadzone and rumble strength, in percent
 ruxonectl tune couch right-curve=smooth right-curve-strength=40  # a weaker curve
+ruxonectl tune couch swap-sticks=on  # the left stick works as the right one and the other way round
 ruxonectl tune couch --reset   # tuning of the active profile and Guide light back to default
 ruxonectl trigger-rumble couch on  # a game's rumble also plays on the triggers (off by default)
 ruxonectl chatpad couch on     # a Chatpad on this controller may type (off by default; read the note below)
 ruxonectl profile couch add Racing    # a second profile (input unchanged until remapped)
 ruxonectl profile couch use Racing    # switch; also `profile couch next`
+ruxonectl profile couch button view    # hold Guide and press View for the next profile (`off`: none)
 ruxonectl remap couch a=b b=a p1=x    # buttons of the active profile; `x=off` silences one
 ruxonectl remap couch --reset         # every button sends its own key again
 ruxonectl idle 30              # switch controllers off after 30 minutes without use (`never`: not at all)
@@ -146,7 +148,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 ## ruxone-controllers
 
 - **Driver setup:** shows your system, kernel, Secure Boot, the receiver and which drivers and services are installed. It recommends one driver and says why. On Fedora 44 and 45 it can install, change and remove a driver for you, after the administrator password. On other systems it changes nothing itself and gives the commands to copy. It opens by itself while no ruxone driver is installed; later it is under **Receiver** in the sidebar. For xone and xpadneo it links to their own instructions.
-- **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
+- **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. It shows what games get, so a remapped button or swapped sticks light up where games see them. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
 - **Pairing:** the window says when a controller has paired, or that none was found.
 - **Another driver has the receiver:** the app shows the command that unloads it, with a button to copy it.
 - **Receiver page:** also shows a warning of the driver about a receiver that is ready, such as a radio that seems to send nothing.
@@ -155,6 +157,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 - **Idle controllers:** open **Receiver** in the sidebar; **Switch off idle controllers** is at the top. It offers 5 minutes to 4 hours and never; `ruxonectl idle` sets any other time.
 - **Greyed-out rows:** the running driver cannot do that. One line says why.
 - **Look:** light and dark. The accent is orange, or the system's where libadwaita 1.6 or newer and the desktop offer one.
+- **Keyboard and screen reader:** the app works with the keyboard alone and was tried with the screen reader Orca. In the sidebar the arrow keys move and Enter opens.
 - **For a bug report,** open **Receiver** in the sidebar (or **Receiver details** when no controller is connected or something is wrong) and press **Export** under Diagnostics. It writes the same file to the same place as `e` in `ruxone-tui`. **Show in folder** opens it in the file manager.
 - **For development,** `ruxone-controllers --session` talks to the session bus (the fake service, or `ruxone-usd --bus session`).
 
