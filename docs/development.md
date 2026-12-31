@@ -44,6 +44,8 @@ With real controllers, on one `045e:02fe` receiver:
 
 [Features by driver](features.md) sorts the results by feature.
 
+**With a screen reader:** on 2026-12-31 the desktop app was used with Orca 51.2 and the keyboard alone, on Fedora 45 (GTK 4.24, libadwaita 1.10) with the fake service: the controller, receiver and setup pages, and the dialogs for pairing, names, profiles, deadzones, the Chatpad, turning off and the firmware. Not the summary before an installation, and nobody who depends on a screen reader has tried it. A page is rebuilt when the driver reports something new, and the focus comes back by name (`named`, `name_rest`).
+
 **With the fake service only:** everything else, including the battery notifications: they were seen on that desktop, but with a pretend low battery.
 
 **Not seen yet with a kernel module:** the live stick preview in `ruxone-controllers`, and with `ruxone-c` live input and the preview in either app. Tuning, profiles and button maps through `ruxoned` with `ruxone-c` were tested with a script over D-Bus, not with these programs ([results](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/compatibility.md#kernel-service-ruxoned)).

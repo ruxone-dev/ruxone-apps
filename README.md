@@ -157,6 +157,7 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 - **Idle controllers:** open **Receiver** in the sidebar; **Switch off idle controllers** is at the top. It offers 5 minutes to 4 hours and never; `ruxonectl idle` sets any other time.
 - **Greyed-out rows:** the running driver cannot do that. One line says why.
 - **Look:** light and dark. The accent is orange, or the system's where libadwaita 1.6 or newer and the desktop offer one.
+- **Keyboard and screen reader:** the app works with the keyboard alone and was tried with the screen reader Orca. In the sidebar the arrow keys move and Enter opens.
 - **For a bug report,** open **Receiver** in the sidebar (or **Receiver details** when no controller is connected or something is wrong) and press **Export** under Diagnostics. It writes the same file to the same place as `e` in `ruxone-tui`. **Show in folder** opens it in the file manager.
 - **For development,** `ruxone-controllers --session` talks to the session bus (the fake service, or `ruxone-usd --bus session`).
 

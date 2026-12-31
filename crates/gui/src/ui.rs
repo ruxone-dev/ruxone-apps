@@ -135,8 +135,8 @@ struct Model {
     input: Option<InputTest>,
     /// The live stick preview above the tuning rows (sticks before tuning).
     preview: Option<StickPreview>,
-    /// What each sidebar row opens, by row index.
-    nav: Vec<Option<Page>>,
+    /// What the sidebar shows, by row index.
+    nav: Vec<NavItem>,
     guide_lights: GuideLights,
     log: VecDeque<LogLine>,
     /// The last diagnostics export of this run.
@@ -153,6 +153,92 @@ struct Model {
     firmware: Option<Work>,
     /// The page the content shows now.
     built: Option<Page>,
+}
+
+/// One row of the sidebar.
+#[derive(Clone, Debug, PartialEq)]
+enum NavItem {
+    Receiver {
+        sub: String,
+    },
+    Controller {
+        /// The controller's path.
+        path: String,
+        title: String,
+        sub: String,
+        /// The level, and what to say about it.
+        battery: (String, Option<String>),
+    },
+    Pair {
+        /// Why no controller can be paired now.
+        off: Option<String>,
+    },
+}
+
+impl NavItem {
+    /// The page that the row opens.
+    fn page(&self) -> Option<Page> {
+        match self {
+            Self::Receiver { .. } => Some(Page::Advanced),
+            Self::Controller { path, .. } => Some(Page::Controller(path.clone())),
+            Self::Pair { .. } => None,
+        }
+    }
+
+    /// Finds the row again after the sidebar was rebuilt.
+    fn name(&self) -> String {
+        match self {
+            Self::Receiver { .. } => "nav-receiver".into(),
+            Self::Controller { path, .. } => format!("nav-{path}"),
+            Self::Pair { .. } => "nav-pair".into(),
+        }
+    }
+
+    fn row(&self) -> gtk::ListBoxRow {
+        // A screen reader says the whole row once, not its parts as well.
+        let (child, says) = match self {
+            Self::Receiver { sub } => {
+                (two_lines("Receiver", sub, None), format!("Receiver, {sub}"))
+            }
+            Self::Controller {
+                title,
+                sub,
+                battery: (level, battery),
+                ..
+            } => {
+                let bar = battery_bar(level);
+                let mut says = format!("{title}, {sub}");
+                if let Some(battery) = battery {
+                    says.push_str(&format!(", {battery}"));
+                }
+                let bar = bar.as_ref().map(Cast::upcast_ref);
+                (two_lines(title, sub, bar), says)
+            }
+            Self::Pair { off: Some(why) } => (
+                two_lines("Pair a controller", why, None),
+                format!("Pair a controller, {why}"),
+            ),
+            Self::Pair { off: None } => {
+                let pair = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                pair.set_margin_top(6);
+                pair.set_margin_bottom(6);
+                pair.append(&gtk::Image::from_icon_name("list-add-symbolic"));
+                let label = gtk::Label::builder()
+                    .label("Pair a controller")
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .build();
+                pair.append(&label);
+                (pair.upcast(), "Pair a controller".to_owned())
+            }
+        };
+        let row = gtk::ListBoxRow::builder()
+            .selectable(self.page().is_some())
+            .sensitive(!matches!(self, Self::Pair { off: Some(_) }))
+            .build();
+        row.update_property(&[gtk::accessible::Property::Label(&says)]);
+        row.set_child(Some(&child));
+        named(row, &self.name())
+    }
 }
 
 struct Live {
@@ -273,6 +359,8 @@ pub struct Ui {
     content: adw::NavigationPage,
     holder: adw::Bin,
     toasts: adw::ToastOverlay,
+    /// The named widget that had the focus last, outside of dialogs.
+    place: RefCell<Option<String>>,
     client: Client,
     tx: Sender<Msg>,
     model: RefCell<Model>,
@@ -383,8 +471,9 @@ impl Ui {
             let Ok(at) = usize::try_from(row.index()) else {
                 return;
             };
-            let target = ui.model.borrow().nav.get(at).cloned().flatten();
-            match target {
+            let target = ui.model.borrow().nav.get(at).cloned();
+            let Some(target) = target else { return };
+            match target.page() {
                 Some(page) => {
                     {
                         let m = &mut *ui.model.borrow_mut();
@@ -404,12 +493,18 @@ impl Ui {
                     ui.refresh();
                     ui.split.set_show_content(true);
                 }
-                None if row.next_sibling().is_none() => ui.pair(),
-                None => {}
+                None => ui.pair(),
             }
         });
-        // Moving the focus with the keys moves the list's selection, but only
-        // Enter opens a page: the selection stays with the page shown.
+        // Only Enter opens a page, so the keys move the focus and leave the
+        // selection with the page shown.
+        ui.nav
+            .connect_move_cursor(|nav, step, count, extend, modify| {
+                if !modify {
+                    nav.stop_signal_emission_by_name("move-cursor");
+                    nav.emit_move_cursor(step, count, extend, true);
+                }
+            });
         let me = Rc::downgrade(&ui);
         ui.nav.connect_row_selected(move |_, row| {
             if row.is_none() {
@@ -419,6 +514,44 @@ impl Ui {
             glib::idle_add_local_once(move || {
                 if let Some(ui) = me.upgrade() {
                     ui.select_shown();
+                }
+            });
+        });
+        let me = Rc::downgrade(&ui);
+        ui.window.connect_focus_widget_notify(move |window| {
+            let Some(ui) = me.upgrade() else { return };
+            // None: only for as long as a page is being rebuilt.
+            let Some(focus) = gtk::prelude::GtkWindowExt::focus(window) else {
+                return;
+            };
+            if window.visible_dialog().is_none() {
+                let ours = focus.is_ancestor(&ui.holder) || focus.is_ancestor(&ui.nav);
+                *ui.place.borrow_mut() = focus_name(ours.then_some(focus));
+            }
+        });
+        // What was behind a dialog can be rebuilt while it is open; then it
+        // finds nothing to give the focus back to.
+        let me = Rc::downgrade(&ui);
+        ui.window.connect_visible_dialog_notify(move |window| {
+            let Some(ui) = me.upgrade() else { return };
+            if window.visible_dialog().is_some() {
+                return;
+            }
+            let Some(place) = ui.place.borrow().clone() else {
+                return;
+            };
+            let me = me.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(ui) = me.upgrade()
+                    && ui.window.visible_dialog().is_none()
+                    && focus_name(gtk::prelude::GtkWindowExt::focus(&ui.window)).as_ref()
+                        != Some(&place)
+                {
+                    // Not in a pane that a narrow window hides.
+                    let seen = find_named(ui.split.upcast_ref(), &place);
+                    if seen.is_none_or(|w| w.is_mapped()) {
+                        focus_on(ui.split.upcast_ref(), &place);
+                    }
                 }
             });
         });
@@ -480,6 +613,17 @@ impl Ui {
     ) -> Self {
         let nav = gtk::ListBox::new();
         nav.add_css_class("navigation-sidebar");
+        // Not a row: the keys would stop there.
+        nav.set_header_func(|row, before| {
+            let heading = (before.is_some_and(|b| b.index() == 0)).then(|| {
+                gtk::Label::builder()
+                    .label("Controllers")
+                    .xalign(0.0)
+                    .css_classes(["heading", "dim-label", "nav-heading"])
+                    .build()
+            });
+            row.set_header(heading.as_ref());
+        });
         let side = adw::ToolbarView::new();
         side.add_top_bar(&adw::HeaderBar::new());
         side.set_content(Some(
@@ -524,6 +668,7 @@ impl Ui {
             content,
             holder,
             toasts,
+            place: RefCell::new(None),
             client,
             tx,
             model: RefCell::new(Model {
@@ -1038,7 +1183,7 @@ impl Ui {
                 Page::Setup => &Page::Advanced,
                 page => page,
             };
-            m.nav.iter().position(|p| p.as_ref() == Some(page))
+            m.nav.iter().position(|i| i.page().as_ref() == Some(page))
         };
         let row = at
             .and_then(|at| i32::try_from(at).ok())
@@ -1048,85 +1193,36 @@ impl Ui {
         }
     }
 
-    fn build_nav(self: &Rc<Self>) {
-        // Focus in the sidebar comes back to the selected row.
-        let had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
-            .is_some_and(|w| w.is_ancestor(&self.nav));
-        while let Some(row) = self.nav.row_at_index(0) {
-            self.nav.remove(&row);
-        }
-        let m = self.model.borrow();
-        let mut targets = Vec::new();
-        let mut select = None;
-        let add = |w: &gtk::Widget, target: Option<Page>, targets: &mut Vec<Option<Page>>| {
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(w));
-            row.set_selectable(target.is_some());
-            self.nav.append(&row);
-            targets.push(target);
-            row
-        };
-        let heading = |text: &str| {
-            let l = gtk::Label::builder()
-                .label(text)
-                .xalign(0.0)
-                .css_classes(["heading", "dim-label"])
-                .margin_top(12)
-                .build();
-            l.upcast::<gtk::Widget>()
-        };
+    /// What the sidebar has to show now.
+    fn nav_items(m: &Model) -> Vec<NavItem> {
         let receiver = m.status.as_ref().and_then(Status::receiver);
-        let (title, sub) = match (&m.link, receiver) {
-            (Link::Up, Some(r)) => ("Receiver".to_owned(), receiver_sub(m.status.as_ref(), r)),
-            (Link::Up, None) => ("Receiver".to_owned(), "No receiver reported".to_owned()),
-            (Link::Starting, _) => ("Receiver".to_owned(), "Connecting…".to_owned()),
-            (Link::NoService, _) if m.facts.nothing_installed() => {
-                ("Receiver".to_owned(), "No driver installed".to_owned())
-            }
-            _ => ("Receiver".to_owned(), "Driver not running".to_owned()),
+        let sub = match (&m.link, receiver) {
+            (Link::Up, Some(r)) => receiver_sub(m.status.as_ref(), r),
+            (Link::Up, None) => "No receiver reported".to_owned(),
+            (Link::Starting, _) => "Connecting…".to_owned(),
+            (Link::NoService, _) if m.facts.nothing_installed() => "No driver installed".to_owned(),
+            _ => "Driver not running".to_owned(),
         };
-        let r = add(
-            &two_lines(&title, &sub, None),
-            Some(Page::Advanced),
-            &mut targets,
-        );
-        r.update_property(&[gtk::accessible::Property::Label(&format!("{title}, {sub}"))]);
-        // The way to Setup is on the receiver's page.
-        if matches!(m.selection.page(), Page::Advanced | Page::Setup) {
-            select = Some(r.clone());
-        }
-        let h = add(&heading("Controllers"), None, &mut targets);
-        h.set_activatable(false);
-        if let Some(s) = &m.status {
-            for c in s.controllers() {
-                let label = wording::controller_title(c);
-                // The model where the title is not the model already.
-                let model = wording::controller_short_model(c);
-                let connected = c.state() == Some(ControllerState::Connected);
-                let mut sub = if connected && !model.is_empty() && label != c.model {
-                    model.to_owned()
-                } else {
-                    wording::controller_state(c).to_owned()
-                };
-                if connected && wording::battery_alarm(c).is_some() {
-                    sub.push_str(" · low battery");
-                }
-                let bat = battery_bar(c);
-                let page = Page::Controller(c.path.clone());
-                let mut name = format!("{label}, {sub}");
-                if let Some(battery) = wording::battery_status(c) {
-                    name.push_str(&format!(", {battery}"));
-                }
-                let row = add(
-                    &two_lines(&label, &sub, bat.as_ref().map(Cast::upcast_ref)),
-                    Some(page.clone()),
-                    &mut targets,
-                );
-                row.update_property(&[gtk::accessible::Property::Label(&name)]);
-                if *m.selection.page() == page {
-                    select = Some(row);
-                }
+        let mut items = vec![NavItem::Receiver { sub }];
+        for c in m.status.iter().flat_map(Status::controllers) {
+            let title = wording::controller_title(c);
+            // The model where the title is not the model already.
+            let model = wording::controller_short_model(c);
+            let connected = c.state() == Some(ControllerState::Connected);
+            let mut sub = if connected && !model.is_empty() && title != c.model {
+                model.to_owned()
+            } else {
+                wording::controller_state(c).to_owned()
+            };
+            if connected && wording::battery_alarm(c).is_some() {
+                sub.push_str(" · low battery");
             }
+            items.push(NavItem::Controller {
+                path: c.path.clone(),
+                title,
+                sub,
+                battery: (c.battery_level.clone(), wording::battery_status(c)),
+            });
         }
         let no_pairing = m
             .status
@@ -1141,32 +1237,46 @@ impl Ui {
             None if !ready => Some("Needs a receiver that is ready".to_owned()),
             None => None,
         };
-        if let Some(why) = off {
-            let pair = two_lines("Pair a controller", &why, None);
-            add(&pair, None, &mut targets).set_sensitive(false);
-        } else {
-            let pair = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            pair.set_margin_top(6);
-            pair.set_margin_bottom(6);
-            pair.append(&gtk::Image::from_icon_name("list-add-symbolic"));
-            pair.append(&gtk::Label::new(Some("Pair a controller")));
-            let row = add(pair.upcast_ref(), None, &mut targets);
-            row.update_property(&[gtk::accessible::Property::Label("Pair a controller")]);
+        items.push(NavItem::Pair { off });
+        items
+    }
+
+    fn build_nav(&self) {
+        let items = Self::nav_items(&self.model.borrow());
+        let old = std::mem::replace(&mut self.model.borrow_mut().nav, items.clone());
+        // A screen reader reads a new row, so what stays the same at the
+        // start and at the end is kept.
+        let same = |(a, b): &(&NavItem, &NavItem)| a == b;
+        let start = old.iter().zip(&items).take_while(same).count();
+        let (was, is) = (&old[start..], &items[start..]);
+        let end = was
+            .iter()
+            .rev()
+            .zip(is.iter().rev())
+            .take_while(same)
+            .count();
+        let (was, is) = (was.len() - end, &is[..is.len() - end]);
+        let at = i32::try_from(start).unwrap_or(0);
+        let focus =
+            gtk::prelude::GtkWindowExt::focus(&self.window).filter(|w| w.is_ancestor(&self.nav));
+        let had_focus = focus.is_some();
+        let name = focus_name(focus);
+        for _ in 0..was {
+            if let Some(row) = self.nav.row_at_index(at) {
+                self.nav.remove(&row);
+            }
         }
-        drop(m);
-        self.model.borrow_mut().nav = targets;
-        self.nav.select_row(select.as_ref());
-        if had_focus {
-            // The selected row, or the first one when it went away.
-            match &select {
-                Some(row) => {
-                    row.grab_focus();
-                }
-                None => {
-                    if let Some(row) = self.nav.row_at_index(0) {
-                        row.grab_focus();
-                    }
-                }
+        for (item, at) in is.iter().zip(at..) {
+            self.nav.insert(&item.row(), at);
+        }
+        self.select_shown();
+        if had_focus && (was > 0 || !is.is_empty()) {
+            // The same row, or the selected or first one when it went away.
+            let same = name.and_then(|n| find_named(self.nav.upcast_ref(), &n));
+            if !same.is_some_and(|row| row.grab_focus())
+                && let Some(row) = self.nav.selected_row().or_else(|| self.nav.row_at_index(0))
+            {
+                row.grab_focus();
             }
         }
     }
@@ -1277,6 +1387,7 @@ impl Ui {
             .and_then(|sw| sw.child())
             .and_downcast::<gtk::Viewport>();
         let Some(viewport) = kept else {
+            name_rest(&child);
             let scrolled = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .child(&child)
@@ -1290,23 +1401,16 @@ impl Ui {
         let focus =
             gtk::prelude::GtkWindowExt::focus(&self.window).filter(|w| w.is_ancestor(&self.holder));
         viewport.set_scroll_to_focus(false);
+        // Now: what is around the focus goes with the old page.
+        let name = focus_name(focus.clone());
         if focus.is_some() {
             // Or GTK looks for another place itself, later, and scrolls there.
             gtk::prelude::GtkWindowExt::set_focus(&self.window, gtk::Widget::NONE);
         }
+        name_rest(&child);
         viewport.set_child(Some(&child));
-        if let Some(name) = focus_name(focus)
-            && !find_named(&child, &name).is_some_and(|w| w.grab_focus())
-            // A removed profile takes its buttons along; the last possible
-            // one greys "New…" out.
-            && let Some(place) = match name.as_str() {
-                "rx-profile-remove" => Some("rx-profile-new"),
-                "rx-profile-new" => Some("rx-profile"),
-                _ => None,
-            }
-            && let Some(w) = find_named(&child, place)
-        {
-            w.grab_focus();
+        if let Some(name) = name {
+            focus_on(&child, &name);
         }
         viewport.set_scroll_to_focus(true);
     }
@@ -1576,7 +1680,7 @@ impl Ui {
             });
             art.append(&toggle);
         }
-        top.insert(&art, -1);
+        top.append(&place(&art, no_input.then(|| caption.label()).as_deref()));
         let facts = gtk::Box::new(gtk::Orientation::Vertical, 6);
         facts.set_valign(gtk::Align::Center);
         facts.append(
@@ -1661,7 +1765,10 @@ impl Ui {
         if !missing.is_empty() {
             facts.append(&dim(&missing.join(" ")));
         }
-        top.insert(&facts, -1);
+        let buttons = [&identify, &rumble, &rename, &off];
+        let none = !buttons.iter().any(|b| b.is_sensitive());
+        let title = wording::controller_title(c);
+        top.append(&place(&facts, none.then_some(title.as_str())));
         body.append(&top);
         *self.live.borrow_mut() = Some(Live { picture, caption });
 
@@ -1759,14 +1866,14 @@ impl Ui {
             group.add(&off_row("Button remapping", why));
         }
         if !c.firmware().is_empty() {
-            let row = value_row("Firmware", c.firmware());
+            let row = copy_row("Firmware", c.firmware());
             if let Some(newer) = wording::newer_firmware(c) {
                 row.set_subtitle(&newer);
             }
             group.add(&row);
         }
         if !c.hardware_version.is_empty() {
-            group.add(&value_row("Hardware version", &c.hardware_version));
+            group.add(&copy_row("Hardware version", &c.hardware_version));
         }
         if let Some(why) = wording::no_settings(s, c) {
             group.set_description(Some(&format!("{}.", wording::sentence(why))));
@@ -2338,6 +2445,13 @@ impl Ui {
                 .build();
             for setting in Setting::ALL.into_iter().filter(|x| x.group() == group) {
                 let row = self.tuning_row(c, setting);
+                if matches!(group, Group::LeftStick | Group::RightStick) {
+                    Self::say_group(
+                        &row,
+                        &format!("{}: {}", group.title(), setting.label()),
+                        setting.help(),
+                    );
+                }
                 row.set_sensitive(why.is_none());
                 // This one alone is missing: its row says why.
                 if why.is_none()
@@ -2382,6 +2496,26 @@ impl Ui {
             out[0].set_header_suffix(Some(&named(reset, "tune-reset")));
         }
         out
+    }
+
+    /// The names of both sticks' settings are the same, so a screen reader
+    /// gets the stick as well.
+    fn say_group(row: &adw::PreferencesRow, name: &str, help: &str) {
+        let mut inside = vec![row.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = inside.pop() {
+            if w.is::<adw::PreferencesRow>() || w.is::<gtk::SpinButton>() || w.is::<gtk::Switch>() {
+                w.reset_relation(gtk::AccessibleRelation::LabelledBy);
+                w.update_property(&[
+                    gtk::accessible::Property::Label(name),
+                    gtk::accessible::Property::Description(help),
+                ]);
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                inside.push(c);
+            }
+        }
     }
 
     /// One tuning row: a spin row for a percentage (kept apart from its
@@ -2812,7 +2946,7 @@ impl Ui {
                     "Receiver".into()
                 };
                 let g = adw::PreferencesGroup::builder().title(&title).build();
-                g.add(&value_row(
+                g.add(&copy_row(
                     "Adapter",
                     &format!("{:04x}:{:04x}", r.vendor_id, r.product_id),
                 ));
@@ -2834,7 +2968,7 @@ impl Ui {
                         r.channel.to_string()
                     },
                 ));
-                g.add(&value_row(
+                g.add(&copy_row(
                     "Firmware",
                     if r.firmware_name.is_empty() {
                         "—"
@@ -2859,7 +2993,7 @@ impl Ui {
                 }
             }
             let g = adw::PreferencesGroup::builder().title("Driver").build();
-            g.add(&value_row(
+            g.add(&copy_row(
                 "Name",
                 &format!("{} {}", s.backend, s.backend_version),
             ));
@@ -3822,14 +3956,59 @@ fn find_named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
     None
 }
 
+/// Give the focus to the widget of that name, or to the one that stands in
+/// for it: a removed profile takes its buttons along, and the last possible
+/// one greys "New…" out.
+fn focus_on(root: &gtk::Widget, name: &str) {
+    let mut name = Some(name);
+    while let Some(n) = name {
+        if find_named(root, n).is_some_and(|w| w.is_sensitive() && w.grab_focus()) {
+            return;
+        }
+        name = match n {
+            "rx-profile-remove" => Some("rx-profile-new"),
+            "rx-profile-new" => Some("rx-profile"),
+            _ => None,
+        };
+    }
+}
+
+/// Names for the rows and the rest of a page that can have the focus and
+/// were not [`named`], so that it comes back to them as well.
+fn name_rest(root: &gtk::Widget) {
+    fn walk(w: &gtk::Widget, seen: &mut HashMap<String, u32>) {
+        if w.widget_name().starts_with("rx-") {
+            return;
+        }
+        let row = w.downcast_ref::<adw::PreferencesRow>();
+        if row.is_some() || w.is_focusable() {
+            // The same title can come again, for a second receiver.
+            let title = row.map_or_else(|| w.type_().name().into(), |r| r.title());
+            let n = seen.entry(title.to_string()).or_default();
+            *n += 1;
+            w.set_widget_name(&format!("rx-rest-{title}-{n}"));
+        }
+        if row.is_some() {
+            return;
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            walk(&c, seen);
+            child = c.next_sibling();
+        }
+    }
+    walk(root, &mut HashMap::new());
+}
+
 fn named<W: IsA<gtk::Widget>>(w: W, name: &str) -> W {
     w.set_widget_name(&format!("rx-{name}"));
     w
 }
 
-/// Battery as four segments; `None` when unknown.
-fn battery_bar(c: &Controller) -> Option<gtk::LevelBar> {
-    let n = match c.battery_level.as_str() {
+/// Battery as four segments; `None` when unknown. For the eye only, see
+/// [`two_lines`].
+fn battery_bar(level: &str) -> Option<gtk::LevelBar> {
+    let n = match level {
         "critical" => 0.0,
         "low" => 1.0,
         "normal" => 2.0,
@@ -3842,6 +4021,7 @@ fn battery_bar(c: &Controller) -> Option<gtk::LevelBar> {
         .max_value(4.0)
         .value(n)
         .mode(gtk::LevelBarMode::Discrete)
+        .accessible_role(gtk::AccessibleRole::Presentation)
         .valign(gtk::Align::Center)
         .width_request(32)
         .build();
@@ -3854,28 +4034,49 @@ fn battery_bar(c: &Controller) -> Option<gtk::LevelBar> {
     ] {
         bar.add_offset_value(mark, upto);
     }
-    bar.update_property(&[gtk::accessible::Property::Label(&format!(
-        "Battery {}",
-        wording::battery_value(c)
-    ))]);
     Some(bar)
 }
 
+/// The contents of a sidebar row. A screen reader gets what the row says as
+/// a whole, so these parts are for the eye only.
 fn two_lines(title: &str, sub: &str, suffix: Option<&gtk::Widget>) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     b.set_margin_top(6);
     b.set_margin_bottom(6);
     let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     text.set_hexpand(true);
-    text.append(&gtk::Label::builder().label(title).xalign(0.0).build());
-    let s = dim(sub);
-    s.add_css_class("caption");
-    text.append(&s);
+    let line = |s: &str| {
+        gtk::Label::builder()
+            .label(s)
+            .xalign(0.0)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+    };
+    text.append(&line(title).build());
+    text.append(
+        &line(sub)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
     b.append(&text);
     if let Some(w) = suffix {
         b.append(w);
     }
     b.upcast()
+}
+
+/// A place in a flow box. Tab goes to what is inside; with nothing there
+/// that takes the focus it would stop for good, so `alone` names the place
+/// and it takes the focus itself.
+fn place(child: &gtk::Box, alone: Option<&str>) -> gtk::FlowBoxChild {
+    let place = gtk::FlowBoxChild::builder()
+        .focusable(alone.is_some())
+        .child(child)
+        .build();
+    if let Some(name) = alone {
+        place.update_property(&[gtk::accessible::Property::Label(name)]);
+    }
+    place
 }
 
 fn dim(text: &str) -> gtk::Label {
@@ -3897,12 +4098,21 @@ fn pill(label: &str, class: &str) -> gtk::Button {
 }
 
 fn value_row(title: &str, value: &str) -> adw::ActionRow {
+    value_row_with(title, value, false)
+}
+
+/// A value to select and copy, for a report. Tab stops at it once more.
+fn copy_row(title: &str, value: &str) -> adw::ActionRow {
+    value_row_with(title, value, true)
+}
+
+fn value_row_with(title: &str, value: &str, selectable: bool) -> adw::ActionRow {
     let row = adw::ActionRow::builder().title(title).build();
     row.add_suffix(
         &gtk::Label::builder()
             .label(value)
             .css_classes(["dim-label"])
-            .selectable(true)
+            .selectable(selectable)
             .build(),
     );
     row
@@ -4138,6 +4348,16 @@ mod tests {
             assert!(!ui.button(label).is_sensitive(), "{label}");
         }
         assert!(ui.says("This driver cannot pair controllers"));
+        // Tab goes round, although nothing beside the drawing can be used.
+        let stops: Vec<_> = (0..24)
+            .map(|_| {
+                ui.window.child_focus(gtk::DirectionType::TabForward);
+                gtk::prelude::GtkWindowExt::focus(&ui.window)
+            })
+            .collect();
+        assert_eq!(stops.iter().flatten().count(), 24);
+        assert!(stops.windows(2).all(|two| two[0] != two[1]));
+        assert!(stops[..12].contains(&stops[23]), "back to the start");
         let last = ui.model.borrow().nav.len() - 1;
         let pair = ui.nav.row_at_index(i32::try_from(last).unwrap()).unwrap();
         assert!(!pair.is_sensitive());
@@ -4317,6 +4537,74 @@ mod tests {
         ui.nav.select_row(ui.nav.row_at_index(0).as_ref());
         assert_ne!(selected(), shown);
         turn("the page's row", || selected() == shown);
+        ui.window.close();
+    }
+
+    /// A row stays while what it says does, the keys only move the focus, and
+    /// the focus comes back from the pairing dialog, which changes rows.
+    fn the_sidebar_keeps_its_rows(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let pads = scenario("two-pads").unwrap();
+        let svc = FakeService::start(Some(&bus.address), pads, Behaviour::default()).unwrap();
+        let ui = Ui::open_for_test(app, &bus, 2);
+        let row = |at: i32| ui.nav.row_at_index(at).unwrap();
+        let focus = || focus_name(gtk::prelude::GtkWindowExt::focus(&ui.window));
+        let (receiver, first, second) = (row(0), row(1), row(2));
+        assert!(first.header().is_some() && second.header().is_none());
+        svc.update(|s| s.controllers[0].battery = None);
+        turn("the battery", || row(1) != first || row(2) != second);
+        assert!(row(0) == receiver && (row(1) == first || row(2) == second));
+
+        assert!(row(0).grab_focus());
+        let shown = ui.nav.selected_row();
+        ui.nav
+            .emit_move_cursor(gtk::MovementStep::DisplayLines, 1, false, false);
+        assert_eq!(focus(), Some(row(1).widget_name().to_string()));
+        assert_eq!(ui.nav.selected_row(), shown);
+
+        let first = row(1);
+        assert!(row(3).grab_focus());
+        row(3).emit_activate();
+        turn("the dialog", || ui.window.visible_dialog().is_some());
+        turn("the open window", || {
+            ui.nav.row_at_index(0) != Some(receiver.clone())
+        });
+        assert_eq!(row(1), first);
+        // The dialog closes once it is open.
+        rest(Duration::from_millis(300));
+        ui.window.visible_dialog().unwrap().close();
+        turn("the focus", || focus().as_deref() == Some("rx-nav-pair"));
+        rest(Duration::from_millis(100));
+
+        // A row with nothing to change keeps the focus as well.
+        assert!(ui.row("Firmware").grab_focus());
+        let place = focus();
+        let page = || ui.row("Firmware");
+        let before = page().downgrade();
+        svc.update(|s| {
+            s.controllers
+                .iter_mut()
+                .for_each(|c| c.connected_since += 1)
+        });
+        turn("the new page", || {
+            before.upgrade().is_none_or(|b| b != page())
+        });
+        assert!(place.is_some());
+        assert_eq!(focus(), place);
+
+        // A narrow window hides the sidebar: no focus goes there.
+        assert!(row(1).grab_focus());
+        ui.split.set_collapsed(true);
+        ui.split.set_show_content(true);
+        rest(Duration::from_millis(300));
+        ui.button("Rename…").emit_clicked();
+        turn("the dialog", || ui.window.visible_dialog().is_some());
+        rest(Duration::from_millis(300));
+        ui.window.visible_dialog().unwrap().close();
+        turn("the end", || ui.window.visible_dialog().is_none());
+        rest(Duration::from_millis(100));
+        let focus = gtk::prelude::GtkWindowExt::focus(&ui.window);
+        assert!(focus.is_none_or(|w| w.is_mapped()));
         ui.window.close();
     }
 
@@ -5205,8 +5493,11 @@ mod tests {
         for n in 1..=3 {
             // The row's + button focuses its field and raises the value.
             assert!(deadzone().grab_focus());
-            let row = deadzone().downcast::<adw::SpinRow>().unwrap();
-            row.set_value(f64::from(n));
+            // Nothing here keeps the old page: its rows go with it.
+            deadzone()
+                .downcast::<adw::SpinRow>()
+                .unwrap()
+                .set_value(f64::from(n));
             reported(n);
             stays("+");
             assert!((value() - f64::from(n)).abs() < 0.1);
@@ -5678,6 +5969,7 @@ mod tests {
         pairing_ends_with_its_service(&app);
         pairing_says_how_it_ended(&app);
         rename_starts_in_the_field(&app);
+        the_sidebar_keeps_its_rows(&app);
         profiles_are_managed(&app);
         busy_receiver_shows_the_command(&app);
         setup_opens_without_a_driver(&app);
