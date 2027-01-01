@@ -1,6 +1,6 @@
 # Features by driver
 
-What each app feature was tried with, for each driver. State: 2026-12-31. The receiver was always one `045e:02fe`, the controllers an Xbox One (`02ea`) and a Series S (`0b12`). Every other receiver and controller is hardware-unverified.
+What each app feature was tried with, for each driver. State: 2027-01-01. The receiver was always one `045e:02fe`, the controllers an Xbox One (`02ea`) and a Series S (`0b12`). Every other receiver and controller is hardware-unverified.
 
 - **Program names:** that program was used with a real controller or receiver, and a person or the test saw the effect.
 - **Service only:** the driver and `ruxoned` did it with a real controller, but the test asked over D-Bus and used none of these programs.
@@ -10,7 +10,8 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 
 | Feature | ruxone-us | ruxone | ruxone-c |
 | --- | --- | --- | --- |
-| Status and controller list | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxonectl`, `ruxone-tui` | As ruxone |
+| Status and controller list | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxonectl`, `ruxone-tui` |
+| Side bar with controllers, Drivers and Settings | **Unverified** | `ruxone-controllers` | **Unverified** |
 | Pairing window, open and close | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxonectl`, `ruxone-controllers` | `ruxonectl`, `ruxone-controllers` |
 | Pairing a controller in that window | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxone-controllers` | `ruxone-controllers` |
 | Names | `ruxonectl`, `ruxone-tui`, `ruxone-controllers` | `ruxonectl`, `ruxone-controllers` | As ruxone |
@@ -35,7 +36,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Changing the profile with Guide and a button | `ruxone-controllers` | `ruxone-controllers` | **Unverified** |
 | Button remapping | `ruxonectl`, `ruxone-controllers` | `ruxone-controllers` | As ruxone |
 | Settings come back after a reconnect | Yes | Yes | Yes |
-| Switch idle controllers off | Service only | Service only | Service only |
+| Switch idle controllers off | Service only | Service only; `ruxone-controllers` set the time | Service only |
 | Guide button wakes the PC, the switch | `ruxonectl`, on a PC that slept | Service only | Service only |
 | Firmware download | `ruxone-controllers`, without a password dialog on that desktop | **Unverified** | `ruxone-controllers` |
 | Diagnostics export | `ruxone-tui`, `ruxone-controllers` | **Unverified** | **Unverified** |
@@ -46,7 +47,7 @@ The kernel modules ran in a virtual machine, on one laptop and on one PC. A resu
 | Several receivers | **Unverified** | **Unverified** | **Unverified** |
 | What the driver lacks is greyed out | `ruxone-controllers`, with an older ruxone-us | **Unverified** | **Unverified** |
 
-**Controllers on a USB cable** (through `ruxone-pads`): tried on 2026-12-31 with one Series S, in both apps, with a receiver and without: it is listed once and keeps its name and settings. **Unverified** for other models, and for swapped sticks and the profile button.
+**Controllers on a USB cable** (through `ruxone-pads`): tried on 2026-12-31 with one Series S, in both apps, with a receiver and without: it is listed once and keeps its name and settings. On 2027-01-01, with `ruxone-controllers`: swapped sticks, the profile button, and the side bar with one controller on the cable and one on the receiver. **Unverified** for other models.
 
 ## Where the results are
 
