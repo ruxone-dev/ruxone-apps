@@ -181,7 +181,6 @@ pub(super) mod tests {
     use super::super::Ui;
     use super::super::tests::{all, asked, installed, rest, turn};
     use crate::firmware::Asked;
-    use crate::select::Page;
 
     impl Ui {
         fn open_with_firmware_missing(
@@ -209,12 +208,17 @@ pub(super) mod tests {
             turn("the answer", || self.firmware_dialog().is_none());
         }
 
+        /// The page behind the question has links as well.
+        fn terms_link(&self) -> gtk::LinkButton {
+            let mut found = Vec::new();
+            all(self.firmware_dialog().unwrap().upcast_ref(), &mut found);
+            let mut links = found.into_iter().filter_map(|w| w.downcast().ok());
+            links.next().unwrap()
+        }
+
         /// Without a browser.
         fn open_terms(&self) {
-            let mut all = self.widgets().into_iter();
-            let link = all
-                .find_map(|w| w.downcast::<gtk::LinkButton>().ok())
-                .unwrap();
+            let link = self.terms_link();
             link.connect_activate_link(|_| glib::Propagation::Stop);
             link.emit_clicked();
         }
@@ -255,12 +259,7 @@ pub(super) mod tests {
         assert!(!ui.accept_box().is_active());
         assert!(!dialog.is_response_enabled("download"));
         assert_eq!(dialog.default_response().as_deref(), Some("later"));
-        let link = ui
-            .widgets()
-            .into_iter()
-            .find_map(|w| w.downcast::<gtk::LinkButton>().ok())
-            .unwrap();
-        assert_eq!(link.uri(), wording::FIRMWARE_TERMS);
+        assert_eq!(ui.terms_link().uri(), wording::FIRMWARE_TERMS);
         assert!(!ui.accept_box().is_sensitive(), "the terms come first");
         ui.open_terms();
         assert!(ui.accept_box().is_sensitive());
@@ -296,7 +295,7 @@ pub(super) mod tests {
         turn("the installation", || ui.says(wording::FIRMWARE_INSTALLED));
         assert_eq!(*ui.toasted.borrow(), ["Firmware installed"]);
         turn("the receiver", || {
-            !ui.says("Firmware needed") && ui.says("Ready")
+            !ui.says("Firmware needed") && ui.says("ruxone-us, running")
         });
         let calls: Vec<_> = log.calls().into_iter().map(|c| c.method).collect();
         assert_eq!(calls, ["InstallFirmware"]);
@@ -340,8 +339,6 @@ pub(super) mod tests {
         let bus = TestBus::start().unwrap();
         let _svc = missing_firmware(&bus, Some("error download"));
         let ui = Ui::open_with_firmware_missing(app, &bus, asked(true));
-        // Advanced has the button too.
-        ui.open_page(Page::Advanced);
         ui.button("Download firmware…").emit_clicked();
         ui.accept_box().set_active(true);
         let dialog = ui.firmware_dialog().unwrap();

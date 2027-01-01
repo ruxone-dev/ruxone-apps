@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! ruxone Controllers (`io.github.ruxone_dev.Controllers`): the desktop app,
-//! GTK4 and libadwaita. A sidebar with the receiver and
-//! the controllers, a controller page built around the drawing (lit from
-//! live input), pairing in a dialog with a 60 s countdown, status pages for
-//! the states that block everything else, and the receiver's
-//! page. Below 760 px it
-//! collapses to one pane. It speaks only `org.ruxone.Manager1`.
+//! GTK4 and libadwaita. A sidebar with the
+//! controllers, the drivers and the settings, a controller page built around
+//! the drawing (lit from live input), pairing in a dialog with a 60 s
+//! countdown, and the Drivers page, which opens by itself while the adapter
+//! cannot be used. Below 760 px it collapses to one pane. It speaks only `org.ruxone.Manager1`.
 
 mod deadzone;
 mod drawing;
@@ -33,7 +32,10 @@ const CSS_DARK: &str = "@define-color accent_color #ff7a45;";
 /// own is so faint that they blend into the window on a dark theme.
 const CSS_BASE: &str = "
 .event-log { padding: 12px; }
-.nav-heading { padding: 18px 14px 6px 14px; }
+.nav-heading { padding: 12px 14px 4px 14px; }
+.needs-you { background: @accent_color; border-radius: 9999px; }
+.battery-low { color: @accent_color; }
+.panel { padding: 24px 18px; background-color: mix(@window_bg_color, @accent_bg_color, 0.1); }
 .command { padding: 6px 6px 6px 12px; }
 .drawing-caption { font-variant-numeric: tabular-nums; }
 .pair-countdown { font-size: 2em; font-weight: 700; font-variant-numeric: tabular-nums; }

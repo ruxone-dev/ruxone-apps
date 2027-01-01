@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! The driver setup: what is installed, the commands for it, and the install
+//! The Drivers page: the adapter, what is installed, the commands for it, and the install
 //! button with the root helper behind it.
 
 use std::rc::Rc;
@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::glib;
-use ruxone_client::Client;
 use ruxone_client::installer::{self, InstallError, Phase, Preview, Progress};
 use ruxone_client::setup::{self, Begun, Facts};
+use ruxone_client::{Client, Receiver as Rcv, Status, wording};
 
-use super::widgets::{dim, marked, named, page, pill, text_row};
-use super::{Msg, Ui};
+use super::widgets::{dim, marked, named, page, page_body, text_row};
+use super::{Msg, Ui, receiver};
 use crate::install::{self, Agreed};
 use crate::select::Page;
 
@@ -45,7 +45,8 @@ impl Ui {
     pub(super) fn update_facts(&self) {
         let used = {
             let m = self.model.borrow();
-            m.link.is_without_driver() || *m.selection.page() == Page::Setup
+            let runs = m.status.as_ref().is_some_and(Status::driver_runs);
+            !runs || *m.selection.page() == Page::Drivers
         };
         if !used
             || self
@@ -224,31 +225,56 @@ impl Ui {
         Some(g)
     }
 
-    /// What is installed, which driver fits, and the commands to install it.
-    /// It changes nothing.
-    pub(super) fn setup_page(self: &Rc<Self>, facts: &Facts) -> gtk::Widget {
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 24);
-        body.set_margin_top(24);
-        body.set_margin_bottom(24);
-        body.set_margin_start(12);
-        body.set_margin_end(12);
+    /// The adapter, what is installed, which driver fits, and the commands to
+    /// install it. What is wrong comes first.
+    pub(super) fn drivers_page(self: &Rc<Self>, facts: &Facts) -> gtk::Widget {
+        let body = page_body();
         let group = |title: &str, text: &str| {
             adw::PreferencesGroup::builder()
                 .title(glib::markup_escape_text(title))
                 .description(marked(text))
                 .build()
         };
-        let advice = self.model.borrow().begun.advice(facts);
+        if let Some(progress) = self.install_group() {
+            body.append(&progress);
+        }
+        self.add_link_problem(&body);
+        let (advice, helper, status) = {
+            let m = self.model.borrow();
+            (
+                Some(m.begun.advice(facts)),
+                m.install.available == Some(true) && facts.has_installer(),
+                m.status.clone(),
+            )
+        };
+        let mut offer = facts.offer().filter(|_| helper);
+        let receivers: Vec<(&Status, &Rcv)> = status
+            .iter()
+            .flat_map(|s| s.receivers.iter().map(move |r| (s, r)))
+            .collect();
+        for (s, r) in &receivers {
+            if wording::can_install_firmware(s, r) {
+                // One button for it is enough.
+                offer = None;
+            }
+        }
+        // One button also takes the adapter from the Wi-Fi driver; the
+        // command for it then comes after.
+        let wrong = |r: &Rcv| receiver::is_wrong(r) && offer.is_none();
+        for (s, r) in receivers.iter().filter(|(_, r)| wrong(r)) {
+            self.add_receiver(&body, s, r);
+        }
+        // A driver that answers is installed, whatever was read before.
+        let runs = status.as_ref().is_some_and(Status::driver_runs);
+        let advice = advice.filter(|_| !(runs && facts.nothing_installed()));
+        let advice = advice.unwrap_or_default();
         let first = group(&advice.title, &advice.text);
         if !advice.links.is_empty() {
             first.add(&links(&advice.links));
         }
-        let helper = self.model.borrow().install.available == Some(true) && facts.has_installer();
-        if let Some(progress) = self.install_group() {
-            body.append(&progress);
-        }
+        first.set_visible(!advice.title.is_empty());
         body.append(&first);
-        if let Some((driver, label)) = facts.offer().filter(|_| helper) {
+        if let Some((driver, label)) = offer {
             let button = self.install_button(driver, label);
             button.add_css_class("suggested-action");
             button.add_css_class("pill");
@@ -267,6 +293,12 @@ impl Ui {
                 g.add(&self.command_card(command, &format!("copy-{at}"), &step.title));
             }
             body.append(&g);
+        }
+        for (s, r) in receivers.iter().filter(|(_, r)| !wrong(r)) {
+            self.add_receiver(&body, s, r);
+        }
+        if let Some(s) = &status {
+            self.add_services(&body, s);
         }
         let g = group("This computer", "");
         for (title, value) in facts.computer() {
@@ -300,10 +332,6 @@ impl Ui {
             g.add(&row);
         }
         body.append(&g);
-        let details = named(pill("Receiver details", ""), "details");
-        details.set_halign(gtk::Align::Center);
-        self.opens(&details, Page::Advanced);
-        body.append(&details);
         page(&body)
     }
 
@@ -377,7 +405,6 @@ pub(super) mod tests {
     use super::super::Ui;
     use super::super::tests::{all, asked, rest, turn};
     use super::FACTS_AGAIN;
-    use crate::select::Page;
 
     /// Without a service: setup by itself only on a computer without a driver
     /// of ours, today's page with a way to it otherwise.
@@ -400,42 +427,40 @@ pub(super) mod tests {
         turn("the setup page", || {
             ui.says("Install ruxone") && ui.says("Fedora <45>")
         });
-        assert!(ui.says("No driver installed"));
+        assert!(ui.says("None installed"));
         assert!(!ui.says("The driver runs only while"));
         ui.button("Copy").emit_clicked();
         assert_eq!(ui.toasted.borrow().last().unwrap(), "Command copied");
         assert!(ui.split.shows_content(), "also in a narrow window");
-        // Its row leads here; the details stay in reach, and the way back.
-        let row = |ui: &Ui| ui.nav.row_at_index(0).unwrap();
-        ui.nav.emit_by_name::<()>("row-activated", &[&row(&ui)]);
+        // Its row leads here, and the settings stay in reach.
+        ui.press_row("nav-drivers");
         assert!(ui.says("Install ruxone"));
-        ui.button("Receiver details").emit_clicked();
-        turn("the receiver's page", || ui.says("Event log"));
-        ui.nav.emit_by_name::<()>("row-activated", &[&row(&ui)]);
-        turn("setup again", || ui.says("Install ruxone"));
+        ui.press_row("nav-settings");
+        assert!(ui.says("Event log") && ui.says("which is not running"));
+        ui.press_row("nav-nobody");
+        assert!(ui.says("No controller connected") && !ui.says("Event log"));
+        ui.button("Open Drivers").emit_clicked();
+        assert!(ui.says("Install ruxone"));
 
         // The driver gets installed while the page is open.
         std::fs::write(root.join("usr/bin/ruxone-usd"), "").unwrap();
         // The other steps still count, so they stay.
-        turn("the driver to be seen", || ui.says("Driver not running"));
+        turn("the driver to be seen", || {
+            ui.says("ruxone-us, not running")
+        });
         assert!(ui.says("Install ruxone") && ui.says("ruxone-us: Installed, not running"));
         assert!(!ui.says("The driver runs only while"));
         ui.window.close();
         // The next start finds it installed.
         let ui = open();
         turn("today's page", || ui.says("The driver runs only while"));
-        ui.button("Driver setup").emit_clicked();
+        assert!(ui.says("ruxone-us, no adapter"));
+        ui.button("Adapter plugged in already?").emit_clicked();
         turn("setup, opened", || ui.says("ruxone-us is installed"));
-        // It gives way to the first controller.
+        // Opened by the person, it stays beside the first controller.
         let two = scenario("two-pads").unwrap();
         let svc = FakeService::start(Some(&bus.address), two, Behaviour::default()).unwrap();
-        turn("the controllers", || {
-            !ui.says("ruxone-us is installed") && ui.model.borrow().status.is_some()
-        });
-        // Opened beside controllers, it stays.
-        ui.open_page(Page::Advanced);
-        ui.button("Open").emit_clicked();
-        turn("setup, opened", || ui.says("ruxone-us is installed"));
+        turn("the controllers", || ui.says("Pair a controller"));
         rest(Duration::from_millis(300));
         assert!(ui.says("ruxone-us is installed"));
         ui.window.close();

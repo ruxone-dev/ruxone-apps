@@ -3,26 +3,26 @@
 //! chosen controller by its stable ID, because a controller that
 //! reconnects (after resume all of them do) is a new object.
 
-use ruxone_client::{Controller, Status};
+use ruxone_client::driver_state::Opens;
+use ruxone_client::{Controller, ControllerState, Status};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
     /// A controller, by object path.
     Controller(String),
-    Advanced,
-    /// What is installed, and how to install a driver.
-    Setup,
+    /// In place of a controller while there is none.
+    Controllers,
+    /// What is installed, the adapter, and how to install a driver.
+    Drivers,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Selection {
     page: Page,
-    /// The person opened Advanced or Setup, so it stays; else Advanced only
-    /// stands in while there is no controller.
-    advanced: bool,
-    /// It was opened while there was no controller, so the first one that
-    /// connects takes its place.
-    waiting: bool,
+    /// The person opened the page and the app would show another one now, so
+    /// it stays.
+    opened: bool,
     /// Stable ID of the chosen controller: the one opened last, or the
     /// first one seen. `None` until it is known.
     id: Option<String>,
@@ -31,9 +31,8 @@ pub struct Selection {
 impl Default for Selection {
     fn default() -> Self {
         Self {
-            page: Page::Advanced,
-            advanced: false,
-            waiting: false,
+            page: Page::Controllers,
+            opened: false,
             id: None,
         }
     }
@@ -44,39 +43,30 @@ impl Selection {
         &self.page
     }
 
-    /// Whether the person opened Advanced (or Setup).
-    pub fn advanced_opened(&self) -> bool {
-        self.advanced
-    }
-
-    /// Whether Advanced was opened while there was no controller to show.
-    pub fn stands_in(&self) -> bool {
-        self.advanced && self.waiting && self.page == Page::Advanced
-    }
-
-    /// The person left Advanced again.
-    pub fn close(&mut self) {
-        self.advanced = false;
-    }
-
-    /// The person opened `page`.
-    pub fn open(&mut self, page: Page, status: Option<&Status>) {
-        self.advanced = matches!(page, Page::Advanced | Page::Setup);
-        self.waiting = status.is_none_or(|s| s.controllers().next().is_none());
+    /// The person opened `page`; `opens` is what the app would open now.
+    pub fn open(&mut self, page: Page, status: Option<&Status>, opens: Opens) {
+        self.opened = match page {
+            Page::Controller(_) | Page::Controllers => opens == Opens::Drivers,
+            // Open by itself already: then it also goes by itself.
+            Page::Drivers => opens != Opens::Drivers || self.page != Page::Drivers || self.opened,
+            Page::Settings => true,
+        };
         self.page = page;
         self.id = None;
-        self.follow(status);
+        self.follow(status, opens, false);
     }
 
-    /// The service's state changed. The chosen controller is shown again
-    /// as soon as its ID is back; until then the page stays on the
-    /// controller it shows, or falls back to the first one.
-    pub fn follow(&mut self, status: Option<&Status>) {
-        if self.advanced {
-            if !self.waiting || status.is_none_or(|s| s.controllers().next().is_none()) {
-                return;
-            }
-            self.advanced = false;
+    /// The state changed. The chosen controller is shown again as soon as its
+    /// ID is back; until then the page stays on the controller it shows, or
+    /// falls back to the first one. Without controllers, `opens` says what is
+    /// shown. `held`: the person is in a dialog, so no other page opens.
+    pub fn follow(&mut self, status: Option<&Status>, opens: Opens, held: bool) {
+        let on_controller = matches!(self.page, Page::Controller(_));
+        if (on_controller || self.page == Page::Controllers) && opens == Opens::Controllers {
+            self.opened = false;
+        }
+        if self.opened && !on_controller {
+            return;
         }
         let controllers: Vec<&Controller> =
             status.map_or_else(Vec::new, |s| s.controllers().collect());
@@ -90,8 +80,30 @@ impl Selection {
             .iter()
             .find(|c| self.id.is_some() && stable_id(c) == self.id.as_deref());
         let current = controllers.iter().find(is_shown);
-        let Some(shown) = same.or(chosen).or(current).or(controllers.first()) else {
-            self.page = Page::Advanced;
+        // One that failed may be there all the same.
+        let gone = self.opened && !controllers.iter().any(|c| is_shown(&c));
+        self.opened &= !gone;
+        let held = held || self.opened;
+        if opens == Opens::Drivers && !held {
+            self.page = Page::Drivers;
+            return;
+        }
+        // One that failed does not take the place of what was wrong before.
+        let works = |c: &&Controller| c.state() != Some(ControllerState::Failed);
+        if opens == Opens::Stay && self.page == Page::Drivers && !controllers.iter().any(works) {
+            return;
+        }
+        let shown = same
+            .or(chosen)
+            .or(current)
+            .filter(|_| !held || on_controller);
+        let Some(shown) = shown.or(controllers.first().filter(|_| !held)) else {
+            if !held {
+                self.page = match opens {
+                    Opens::Drivers => Page::Drivers,
+                    Opens::Stay | Opens::Controllers => Page::Controllers,
+                };
+            }
             return;
         };
         self.page = Page::Controller(shown.path.clone());
@@ -140,75 +152,133 @@ mod tests {
         Page::Controller(format!("/c{n}"))
     }
 
+    const PADS: Opens = Opens::Controllers;
+
     #[test]
-    fn a_controller_takes_over_from_advanced_opened_without_one() {
-        let mut s = Selection::default();
-        s.open(Page::Advanced, None);
-        assert!(s.stands_in());
-        s.follow(Some(&status(vec![])));
-        assert!(s.advanced_opened());
-        s.follow(Some(&status(vec![pad(1, "a")])));
-        assert_eq!(*s.page(), at(1));
-        assert!(!s.advanced_opened());
-        s.open(Page::Advanced, Some(&status(vec![pad(1, "a")])));
-        assert!(!s.stands_in());
+    fn what_the_person_opened_stays() {
+        let both = status(vec![pad(1, "a"), pad(2, "b")]);
+        let none = status(vec![]);
+        for page in [Page::Settings, Page::Drivers] {
+            let mut s = Selection::default();
+            s.follow(Some(&both), PADS, false);
+            assert_eq!(*s.page(), at(1), "the first one seen");
+            s.open(page.clone(), Some(&both), PADS);
+            s.follow(Some(&none), PADS, false);
+            s.follow(None, Opens::Drivers, false);
+            s.follow(Some(&both), PADS, false);
+            assert_eq!(*s.page(), page);
+            s.open(at(2), Some(&both), PADS);
+            assert_eq!(*s.page(), at(2));
+            s.follow(None, Opens::Stay, false);
+            assert_eq!(*s.page(), Page::Controllers);
+            s.follow(Some(&status(vec![pad(1, "b"), pad(2, "a")])), PADS, false);
+            assert_eq!(*s.page(), at(1));
+        }
     }
 
     #[test]
-    fn advanced_stays_only_when_opened() {
-        let both = status(vec![pad(1, "a"), pad(2, "b")]);
+    fn drivers_come_and_go_with_their_reason() {
+        let one = status(vec![pad(1, "a")]);
         let mut s = Selection::default();
-        s.follow(None);
-        assert_eq!(*s.page(), Page::Advanced);
-        assert!(!s.advanced_opened());
-        s.follow(Some(&both));
-        assert_eq!(*s.page(), at(1), "the first one seen");
-        s.open(Page::Advanced, Some(&both));
-        s.follow(Some(&status(vec![])));
-        s.follow(Some(&both));
-        assert_eq!(*s.page(), Page::Advanced);
-        assert!(s.advanced_opened());
-        s.open(at(2), Some(&both));
-        assert_eq!(*s.page(), at(2));
-        // The service stops and starts: not left on Advanced.
-        s.follow(None);
-        assert_eq!(*s.page(), Page::Advanced);
-        // Opening it now is a change, though the page is the same: it
-        // replaces the page that says why nothing works.
-        let mut opened = s.clone();
-        opened.open(Page::Advanced, None);
-        assert_ne!(opened, s);
-        s.follow(Some(&status(vec![pad(1, "b"), pad(2, "a")])));
+        s.follow(None, Opens::Stay, false);
+        assert_eq!(*s.page(), Page::Controllers);
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        // Its row pressed once more changes nothing.
+        s.open(Page::Drivers, None, Opens::Drivers);
+        s.follow(None, Opens::Stay, false);
+        assert_eq!(*s.page(), Page::Drivers, "the adapter starts");
+        s.follow(None, Opens::Controllers, false);
+        assert_eq!(*s.page(), Page::Controllers);
+        s.follow(None, Opens::Drivers, false);
+        s.follow(Some(&one), PADS, false);
+        assert_eq!(*s.page(), at(1));
+        // Looked at all the same, until the reason is gone.
+        s.follow(None, Opens::Drivers, false);
+        s.open(Page::Controllers, None, Opens::Drivers);
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Controllers);
+        s.follow(None, Opens::Stay, false);
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Controllers, "not gone yet");
+        s.follow(None, Opens::Controllers, false);
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        // From another page it was the person's choice.
+        s.open(Page::Settings, None, Opens::Drivers);
+        s.open(Page::Drivers, None, Opens::Drivers);
+        s.open(Page::Drivers, None, Opens::Drivers);
+        s.follow(Some(&one), PADS, false);
+        assert_eq!(*s.page(), Page::Drivers);
+    }
+
+    #[test]
+    fn a_controller_that_failed_can_be_looked_at() {
+        let one = status(vec![pad(1, "a")]);
+        let mut s = Selection::default();
+        s.follow(Some(&one), PADS, false);
+        s.follow(Some(&one), Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        let mut failed = one.clone();
+        failed.receivers[0].controllers[0].state = "failed".into();
+        s.follow(Some(&failed), Opens::Stay, false);
+        assert_eq!(*s.page(), Page::Drivers, "the adapter starts again");
+        s.open(at(1), Some(&one), Opens::Drivers);
+        s.follow(Some(&one), Opens::Drivers, false);
+        assert_eq!(*s.page(), at(1));
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        s.follow(Some(&one), PADS, false);
+        assert_eq!(*s.page(), at(1));
+    }
+
+    #[test]
+    fn a_dialog_holds_the_page() {
+        let one = status(vec![pad(1, "a")]);
+        let mut s = Selection::default();
+        s.follow(Some(&one), PADS, false);
+        s.follow(None, Opens::Drivers, true);
+        assert_eq!(*s.page(), at(1));
+        s.follow(Some(&status(vec![pad(2, "b")])), PADS, true);
+        assert_eq!(*s.page(), at(1));
+        // The same controller, as a new object.
+        s.follow(Some(&status(vec![pad(2, "b"), pad(3, "a")])), PADS, true);
+        assert_eq!(*s.page(), at(3));
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        s.follow(Some(&one), PADS, true);
+        assert_eq!(*s.page(), Page::Drivers);
+        s.follow(Some(&one), PADS, false);
         assert_eq!(*s.page(), at(1));
     }
 
     #[test]
     fn another_controller_stands_in_until_the_chosen_one_is_back() {
         let mut s = Selection::default();
-        s.open(at(2), Some(&status(vec![pad(1, "a"), pad(2, "b")])));
-        s.follow(Some(&status(vec![pad(1, "a")])));
+        s.open(at(2), Some(&status(vec![pad(1, "a"), pad(2, "b")])), PADS);
+        s.follow(Some(&status(vec![pad(1, "a")])), PADS, false);
         assert_eq!(*s.page(), at(1));
-        s.follow(Some(&status(vec![pad(1, "a"), pad(3, "")])));
+        s.follow(Some(&status(vec![pad(1, "a"), pad(3, "")])), PADS, false);
         assert_eq!(*s.page(), at(1));
-        s.follow(Some(&status(vec![pad(1, "a"), pad(3, "b")])));
+        s.follow(Some(&status(vec![pad(1, "a"), pad(3, "b")])), PADS, false);
         assert_eq!(*s.page(), at(3));
     }
 
     #[test]
     fn a_controller_opened_before_its_id_is_known_is_kept() {
         let mut s = Selection::default();
-        s.open(at(2), Some(&status(vec![pad(1, "a"), pad(2, "")])));
-        s.follow(Some(&status(vec![pad(1, "a"), pad(2, "b")])));
+        s.open(at(2), Some(&status(vec![pad(1, "a"), pad(2, "")])), PADS);
+        s.follow(Some(&status(vec![pad(1, "a"), pad(2, "b")])), PADS, false);
         assert_eq!(*s.page(), at(2));
-        s.follow(Some(&status(vec![pad(3, "a"), pad(4, "b")])));
+        s.follow(Some(&status(vec![pad(3, "a"), pad(4, "b")])), PADS, false);
         assert_eq!(*s.page(), at(4));
         // An ID for one connection only is not remembered.
         let mut once = pad(5, "x");
         once.id_stable = false;
-        s.open(at(5), Some(&status(vec![once])));
-        s.follow(Some(&status(vec![pad(6, "a"), pad(7, "b")])));
+        s.open(at(5), Some(&status(vec![once])), PADS);
+        s.follow(Some(&status(vec![pad(6, "a"), pad(7, "b")])), PADS, false);
         assert_eq!(*s.page(), at(6));
-        s.follow(Some(&status(vec![pad(8, "b"), pad(9, "a")])));
+        s.follow(Some(&status(vec![pad(8, "b"), pad(9, "a")])), PADS, false);
         assert_eq!(*s.page(), at(9), "then the one shown is the choice");
     }
 
@@ -221,7 +291,7 @@ mod tests {
     ) {
         let start = Instant::now();
         loop {
-            selection.follow(watch.current());
+            selection.follow(watch.current(), PADS, false);
             let status = watch.current().unwrap();
             if done(&status.controllers().collect::<Vec<_>>()) {
                 return;
@@ -257,7 +327,7 @@ mod tests {
             .unwrap()
             .clone();
         if opened.is_some() {
-            selection.open(Page::Controller(before.path.clone()), watch.current());
+            selection.open(Page::Controller(before.path.clone()), watch.current(), PADS);
         }
         assert_eq!(*selection.page(), Page::Controller(before.path.clone()));
 
@@ -276,7 +346,7 @@ mod tests {
         }
         until(&mut watch, &mut selection, "IDs", identified);
         let Page::Controller(path) = selection.page() else {
-            panic!("left on Advanced");
+            panic!("no controller");
         };
         let after = watch.current().unwrap().controller_by_path(path).unwrap();
         assert_eq!(after.id, before.id, "row {opened:?}, reversed {reversed}");

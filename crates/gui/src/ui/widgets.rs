@@ -129,62 +129,105 @@ pub(super) fn named<W: IsA<gtk::Widget>>(w: W, name: &str) -> W {
     w
 }
 
-/// Battery as four segments; `None` when unknown. For the eye only, see
-/// [`two_lines`].
-pub(super) fn battery_bar(level: &str) -> Option<gtk::LevelBar> {
-    let n = match level {
+/// A battery as full as its level says; `None` when unknown. For the eye
+/// only, see [`two_lines`].
+pub(super) fn battery(level: &str) -> Option<gtk::DrawingArea> {
+    let full = match level {
         "critical" => 0.0,
-        "low" => 1.0,
-        "normal" => 2.0,
-        "high" => 3.0,
-        "full" => 4.0,
+        "low" => 0.25,
+        "normal" => 0.6,
+        "high" => 0.8,
+        "full" => 1.0,
         _ => return None,
     };
-    let bar = gtk::LevelBar::builder()
-        .min_value(0.0)
-        .max_value(4.0)
-        .value(n)
-        .mode(gtk::LevelBarMode::Discrete)
-        .accessible_role(gtk::AccessibleRole::Presentation)
+    let area = gtk::DrawingArea::builder()
+        .content_width(24)
+        .content_height(12)
         .valign(gtk::Align::Center)
-        .width_request(32)
+        .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
-    // GTK's own marks are for a scale from 0 to 1: they show one of four
-    // segments in the colour of a full battery.
-    for (mark, upto) in [
-        (gtk::LEVEL_BAR_OFFSET_LOW, 1.0),
-        (gtk::LEVEL_BAR_OFFSET_HIGH, 3.0),
-        (gtk::LEVEL_BAR_OFFSET_FULL, 4.0),
-    ] {
-        bar.add_offset_value(mark, upto);
+    if full < 0.5 {
+        area.add_css_class("battery-low");
     }
-    Some(bar)
+    area.set_draw_func(move |area, cr, _, _| {
+        let ink = area.color();
+        let [r, g, b, a] = [ink.red(), ink.green(), ink.blue(), ink.alpha()].map(f64::from);
+        cr.set_source_rgba(r, g, b, a);
+        let block = |x: f64, y: f64, w: f64, h: f64, round: f64| {
+            let turn = std::f64::consts::FRAC_PI_2;
+            cr.new_sub_path();
+            cr.arc(x + w - round, y + round, round, -turn, 0.0);
+            cr.arc(x + w - round, y + h - round, round, 0.0, turn);
+            cr.arc(x + round, y + h - round, round, turn, 2.0 * turn);
+            cr.arc(x + round, y + round, round, 2.0 * turn, 3.0 * turn);
+            cr.close_path();
+        };
+        // An error stays in the context, which is gone after this.
+        cr.set_line_width(1.5);
+        block(0.75, 0.75, 19.5, 10.5, 3.0);
+        let _ = cr.stroke();
+        block(21.5, 4.0, 2.0, 4.0, 1.0);
+        let _ = cr.fill();
+        if full > 0.0 {
+            block(3.0, 3.0, 15.0 * full, 6.0, 1.5);
+            let _ = cr.fill();
+        }
+    });
+    Some(area)
 }
 
-/// The contents of a sidebar row. A screen reader gets what the row says as
-/// a whole, so these parts are for the eye only.
-pub(super) fn two_lines(title: &str, sub: &str, suffix: Option<&gtk::Widget>) -> gtk::Widget {
+/// The parts of a sidebar row are for the eye only: a screen reader gets
+/// what the row says as a whole.
+fn nav_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build()
+}
+
+fn nav_icon(name: &str) -> gtk::Image {
+    gtk::Image::builder()
+        .icon_name(name)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build()
+}
+
+/// The contents of a sidebar row with one line.
+pub(super) fn nav_line(icon: &str, title: &str) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     b.set_margin_top(6);
     b.set_margin_bottom(6);
+    b.append(&nav_icon(icon));
+    b.append(&nav_label(title));
+    b.upcast()
+}
+
+/// The contents of a sidebar row with a line below its title.
+pub(super) fn two_lines(
+    icon: &str,
+    title: &str,
+    sub: &str,
+    suffix: Option<gtk::Widget>,
+) -> gtk::Widget {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    b.set_margin_top(6);
+    b.set_margin_bottom(6);
+    b.append(&nav_icon(icon));
     let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     text.set_hexpand(true);
-    let line = |s: &str| {
-        gtk::Label::builder()
-            .label(s)
-            .xalign(0.0)
-            .accessible_role(gtk::AccessibleRole::Presentation)
-    };
-    text.append(&line(title).build());
-    text.append(
-        &line(sub)
-            .wrap(true)
-            .css_classes(["dim-label", "caption"])
-            .build(),
-    );
+    let title = nav_label(title);
+    title.set_wrap(true);
+    title.set_lines(2);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    text.append(&title);
+    let sub = nav_label(sub);
+    sub.set_wrap(true);
+    sub.set_css_classes(&["dim-label", "caption"]);
+    text.append(&sub);
     b.append(&text);
     if let Some(w) = suffix {
-        b.append(w);
+        b.append(&w);
     }
     b.upcast()
 }
@@ -248,6 +291,18 @@ pub(super) fn off_row(title: &str, why: &str) -> adw::ActionRow {
         .title(title)
         .subtitle(wording::sentence(why))
         .sensitive(false)
+        .build()
+}
+
+/// The box for the groups of a page.
+pub(super) fn page_body() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(24)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(12)
+        .margin_end(12)
         .build()
 }
 

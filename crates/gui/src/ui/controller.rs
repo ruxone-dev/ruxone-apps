@@ -25,7 +25,7 @@ pub(super) struct Live {
     caption: gtk::Label,
 }
 
-fn set_drawing(p: &gtk::Picture, pose: &Pose, scale: f64) {
+fn palette() -> drawing::Palette {
     let mut palette = if adw::StyleManager::default().is_dark() {
         drawing::dark()
     } else {
@@ -34,7 +34,14 @@ fn set_drawing(p: &gtk::Picture, pose: &Pose, scale: f64) {
     if let Some(accent) = system_accent() {
         palette = palette.with_accent(&accent, adw::StyleManager::default().is_dark());
     }
-    let svg = drawing::svg(pose, &palette, scale);
+    palette
+}
+
+fn set_drawing(p: &gtk::Picture, pose: &Pose, scale: f64) {
+    set_svg(p, drawing::svg(pose, &palette(), scale));
+}
+
+fn set_svg(p: &gtk::Picture, svg: String) {
     if let Ok(t) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(svg.into_bytes())) {
         p.set_paintable(Some(&t));
     }
@@ -51,6 +58,18 @@ impl Ui {
         #[allow(clippy::cast_possible_truncation)]
         p.set_size_request((400.0 * scale) as i32, (290.0 * scale) as i32);
         set_drawing(&p, pose, scale * 2.0);
+        p
+    }
+
+    pub(super) fn adapter_picture() -> gtk::Picture {
+        let p = gtk::Picture::builder()
+            .can_shrink(true)
+            .content_fit(gtk::ContentFit::Contain)
+            .alternative_text("Adapter drawing")
+            .width_request(60)
+            .height_request(82)
+            .build();
+        set_svg(&p, drawing::adapter_svg(&palette(), 2.0));
         p
     }
 
@@ -631,7 +650,9 @@ pub(super) mod tests {
     use adw::prelude::*;
     use ruxone_client::wording;
     use ruxone_client::{ClientError, GuideLight, GuideLightSetting};
-    use ruxone_fake_service::{Behaviour, CallLog, FakeService, TestBus, scenario};
+    use ruxone_fake_service::{
+        Behaviour, CallLog, FakeService, FixedService, TestBus, Versions, scenario,
+    };
 
     use super::super::tests::{rest, turn};
     use super::super::{Msg, RESTS, Ui};
@@ -661,9 +682,10 @@ pub(super) mod tests {
         turn("the toast", || ui.says("Rumbling R&B <3"));
 
         // The keys move the focus; the page shown stays marked.
-        let selected = || ui.nav.selected_row().map(|r| r.index());
+        let nav = &ui.nav.list;
+        let selected = || nav.selected_row().map(|r| r.index());
         let shown = selected();
-        ui.nav.select_row(ui.nav.row_at_index(0).as_ref());
+        nav.select_row(nav.row_at_index(1).as_ref());
         assert_ne!(selected(), shown);
         turn("the page's row", || selected() == shown);
         ui.window.close();
@@ -791,6 +813,42 @@ pub(super) mod tests {
         drop(first);
         let _next = FakeService::start(address, pads(), Behaviour::default()).unwrap();
         turn("the next service's light", || kept().is_none() && is(5.0));
+        ui.window.close();
+    }
+
+    pub fn versions_are_shown(app: &adw::Application) {
+        let bus = TestBus::start().unwrap();
+        let versions = Versions {
+            firmware: "5.23.6.0",
+            hardware: "5.1.0.0",
+            authenticated: false,
+        };
+        let _svc = FixedService::versions(Some(&bus.address), versions).unwrap();
+        let ui = Ui::open_for_test(app, &bus, 1);
+        rest(Duration::from_millis(100));
+        assert_eq!(ui.row("Firmware").subtitle().unwrap_or_default(), "");
+        ui.row("Hardware version");
+        assert!(ui.says("5.23.6.0") && ui.says("5.1.0.0"));
+        assert!(ui.says("the link is not encrypted"));
+        // An older service has two numbers and says nothing of the rest.
+        {
+            let m = &mut *ui.model.borrow_mut();
+            let c = &mut m.status.as_mut().unwrap().receivers[0].controllers[0];
+            c.firmware_version_full.clear();
+            c.hardware_version.clear();
+            c.authenticated = None;
+        }
+        ui.refresh();
+        assert!(ui.says("5.23") && !ui.says("5.23.6.0"));
+        assert!(!ui.says("Hardware version") && !ui.says("not encrypted"));
+        {
+            let m = &mut *ui.model.borrow_mut();
+            let c = &mut m.status.as_mut().unwrap().receivers[0].controllers[0];
+            c.firmware_version = "5.17".into();
+        }
+        ui.refresh();
+        let note = ui.row("Firmware").subtitle().unwrap_or_default();
+        assert!(note.starts_with("Newer version known: "), "{note}");
         ui.window.close();
     }
 }
