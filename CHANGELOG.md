@@ -2,14 +2,14 @@
 
 ## 0.3.0 (2027-01-01)
 
-Swapped sticks and the profile button need ruxone-us or ruxoned 0.4.0, controllers on a USB cable need the new package `ruxone-pads` 0.4.0. The side bar was tried with simulated controllers only.
+Swapped sticks and the profile button need ruxone-us or ruxoned 0.4.0, controllers on a USB cable need the new package `ruxone-pads` 0.4.0. Tried on one Arch Linux PC with the slim receiver, a Series S and an Xbox One. What is marked hardware-unverified was tried with simulated controllers only.
 
 ### Features
 
-- Show controllers on a USB cable (tried with one Series S) [92eee15]
+- Show controllers on a USB cable (tested on a Series S) [92eee15]
 - A switch to swap the two sticks (tested on a Series S, with ruxone-us and ruxone-controllers) [f80934a]
 - Choose a button that changes the profile together with Guide (tested on a Series S, with ruxone-controllers) [6498de1]
-- Side bar with the controllers, Drivers and Settings (hardware-unverified) [323f689]
+- Side bar with the controllers, Drivers and Settings (tested on a Series S and an Xbox One, with ruxone) [323f689]
 
 ### Fixes
 
