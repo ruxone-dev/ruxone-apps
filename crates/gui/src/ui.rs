@@ -132,6 +132,8 @@ struct Model {
     firmware: Option<Work>,
     /// The page the content shows now, and whether it tells what to do.
     built: Option<(Page, bool)>,
+    /// A page was shown with the state known.
+    told: bool,
     drivers: DriverState,
     /// Since when no service answers although an adapter is plugged in.
     missing: Option<Instant>,
@@ -430,6 +432,7 @@ impl Ui {
                 shown: None,
                 firmware: None,
                 built: None,
+                told: false,
                 drivers: DriverState::of(
                     &Link::Starting,
                     None,
@@ -790,15 +793,18 @@ impl Ui {
         // do about a missing driver, adapter or controller.
         let tells = known && matches!(page, Page::Drivers | Page::Controllers);
         // The same page again (a status refresh): keep focus and scroll.
-        let same = {
+        let (same, first) = {
+            let on_drivers = page == Page::Drivers;
             let now = Some((page, tells));
             let mut m = self.model.borrow_mut();
-            let same = m.built == now;
-            m.built = now;
-            same
+            let was = std::mem::replace(&mut m.built, now);
+            // Later, whoever looks at the sidebar is left there.
+            let start = was.as_ref().is_none_or(|(_, told)| !told && !m.told);
+            m.told |= known;
+            (was == m.built, start || on_drivers)
         };
         self.content.set_title(&title);
-        if tells && !same {
+        if tells && !same && first {
             self.split.set_show_content(true);
         }
         let kept = same

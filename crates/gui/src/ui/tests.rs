@@ -280,7 +280,7 @@ fn on_a_cable(app: &adw::Application) {
     pads.update(|s| s.controllers.clear());
     turn("nobody", || count() == 0);
     ui.press_row("nav-nobody");
-    assert!(ui.says("No controller connected"));
+    assert!(ui.says("Plug in the Xbox Wireless Adapter") && ui.says("with a USB cable"));
     assert_eq!(headings(), [""; 0]);
     assert!(log.refused().is_empty(), "{:?}", log.refused());
     ui.window.close();
@@ -487,7 +487,7 @@ fn encryption_can_come_later(app: &adw::Application) {
 
 /// The table "Where the app opens" of the design in the window, for every
 /// state of the adapter. Those without a driver service are in
-/// `setup_opens_without_a_driver`, and all rows in `driver_state`.
+/// `setup_opens_without_a_driver` and `a_service_may_take_a_moment`, and all rows in `driver_state`.
 fn the_state_opens_its_page(app: &adw::Application) {
     use ReceiverState::{Absent, Busy, Error, NoAccess, NoFirmware, Ready, Starting};
     let bus = TestBus::start().unwrap();
@@ -546,6 +546,48 @@ fn the_state_opens_its_page(app: &adw::Application) {
     assert_eq!(page(), Page::Drivers, "it stays where it is");
     assert!(ui.says("No connection") && !needs());
     ui.window.close();
+}
+
+/// The adapter is plugged in, but no service answers: at once at the start,
+/// and later only when it had the time to start.
+fn a_service_may_take_a_moment(app: &adw::Application) {
+    let root = std::env::temp_dir().join(format!("ruxone-gui-plugged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let usb = root.join("sys/bus/usb/devices/1-2");
+    for dir in [&usb, &root.join("usr/bin")] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(root.join("usr/bin/ruxone-usd"), "").unwrap();
+    std::fs::write(usb.join("idVendor"), "045e\n").unwrap();
+    std::fs::write(usb.join("idProduct"), "02fe\n").unwrap();
+    let bus = TestBus::start().unwrap();
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let ui = Ui::open(app, client, asked(true), None, root.clone());
+    let page = || ui.model.borrow().selection.page().clone();
+    turn("the state", || ui.says("ruxone-us, not running"));
+    assert_eq!(page(), Page::Drivers);
+    assert!(ui.says("although the adapter is plugged in"));
+    let start = || {
+        let ready = scenario("ready").unwrap();
+        let svc = FakeService::start(Some(&bus.address), ready, Behaviour::default()).unwrap();
+        turn("the service", || ui.says("ruxone-us, running"));
+        assert_eq!(page(), Page::Controllers);
+        svc
+    };
+    // It restarts: no other page meanwhile.
+    drop(start());
+    turn("the stop", || ui.says("ruxone-us, starting"));
+    rest(super::STARTS_WITHIN / 2);
+    assert_eq!(page(), Page::Controllers);
+    assert!(ui.says("The driver starts"));
+    // It stays away.
+    drop(start());
+    let stopped = Instant::now();
+    turn("the other page", || page() == Page::Drivers);
+    assert!(stopped.elapsed() >= super::STARTS_WITHIN);
+    assert!(ui.says("ruxone-us, not running"));
+    ui.window.close();
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// A controller goes while its name is being typed.
@@ -848,6 +890,7 @@ fn the_window_follows_the_feature_list() {
     profiles_are_managed(&app);
     busy_receiver_shows_the_command(&app);
     the_state_opens_its_page(&app);
+    a_service_may_take_a_moment(&app);
     a_dialog_keeps_its_controller(&app);
     several_adapters(&app);
     setup_opens_without_a_driver(&app);

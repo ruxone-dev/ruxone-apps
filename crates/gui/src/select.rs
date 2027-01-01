@@ -21,7 +21,7 @@ pub enum Page {
 pub struct Selection {
     page: Page,
     /// The person opened the page and the app would show another one now, so
-    /// it stays. Never with [`Page::Controller`].
+    /// it stays.
     opened: bool,
     /// Stable ID of the chosen controller: the one opened last, or the
     /// first one seen. `None` until it is known.
@@ -46,10 +46,9 @@ impl Selection {
     /// The person opened `page`; `opens` is what the app would open now.
     pub fn open(&mut self, page: Page, status: Option<&Status>, opens: Opens) {
         self.opened = match page {
-            Page::Controller(_) => false,
-            Page::Controllers => opens == Opens::Drivers,
+            Page::Controller(_) | Page::Controllers => opens == Opens::Drivers,
             // Open by itself already: then it also goes by itself.
-            Page::Drivers => opens != Opens::Drivers,
+            Page::Drivers => opens != Opens::Drivers || self.page != Page::Drivers || self.opened,
             Page::Settings => true,
         };
         self.page = page;
@@ -62,10 +61,11 @@ impl Selection {
     /// falls back to the first one. Without controllers, `opens` says what is
     /// shown. `held`: the person is in a dialog, so no other page opens.
     pub fn follow(&mut self, status: Option<&Status>, opens: Opens, held: bool) {
-        if self.page == Page::Controllers && opens != Opens::Drivers {
+        let on_controller = matches!(self.page, Page::Controller(_));
+        if (on_controller || self.page == Page::Controllers) && opens == Opens::Controllers {
             self.opened = false;
         }
-        if self.opened {
+        if self.opened && !on_controller {
             return;
         }
         let controllers: Vec<&Controller> =
@@ -80,7 +80,14 @@ impl Selection {
             .iter()
             .find(|c| self.id.is_some() && stable_id(c) == self.id.as_deref());
         let current = controllers.iter().find(is_shown);
-        let on_controller = matches!(self.page, Page::Controller(_));
+        // One that failed may be there all the same.
+        let gone = self.opened && !controllers.iter().any(|c| is_shown(&c));
+        self.opened &= !gone;
+        let held = held || self.opened;
+        if opens == Opens::Drivers && !held {
+            self.page = Page::Drivers;
+            return;
+        }
         let shown = same
             .or(chosen)
             .or(current)
@@ -187,9 +194,34 @@ mod tests {
         s.open(Page::Controllers, None, Opens::Drivers);
         s.follow(None, Opens::Drivers, false);
         assert_eq!(*s.page(), Page::Controllers);
+        s.follow(None, Opens::Stay, false);
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Controllers, "not gone yet");
         s.follow(None, Opens::Controllers, false);
         s.follow(None, Opens::Drivers, false);
         assert_eq!(*s.page(), Page::Drivers);
+        // From another page it was the person's choice.
+        s.open(Page::Settings, None, Opens::Drivers);
+        s.open(Page::Drivers, None, Opens::Drivers);
+        s.open(Page::Drivers, None, Opens::Drivers);
+        s.follow(Some(&one), PADS, false);
+        assert_eq!(*s.page(), Page::Drivers);
+    }
+
+    #[test]
+    fn a_controller_that_failed_can_be_looked_at() {
+        let one = status(vec![pad(1, "a")]);
+        let mut s = Selection::default();
+        s.follow(Some(&one), PADS, false);
+        s.follow(Some(&one), Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        s.open(at(1), Some(&one), Opens::Drivers);
+        s.follow(Some(&one), Opens::Drivers, false);
+        assert_eq!(*s.page(), at(1));
+        s.follow(None, Opens::Drivers, false);
+        assert_eq!(*s.page(), Page::Drivers);
+        s.follow(Some(&one), PADS, false);
+        assert_eq!(*s.page(), at(1));
     }
 
     #[test]

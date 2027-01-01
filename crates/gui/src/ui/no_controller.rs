@@ -48,10 +48,11 @@ impl Ui {
                 } else {
                     "The driver runs only while the adapter is plugged in."
                 };
-                (
-                    "Plug in the Xbox Wireless Adapter".into(),
-                    format!("{why} {BY_ITSELF}"),
-                )
+                let mut text = format!("{why} {BY_ITSELF}");
+                if status.as_ref().is_some_and(|s| s.pads.is_some()) {
+                    text.push_str("\n\nOr plug a controller in with a USB cable.");
+                }
+                ("Plug in the Xbox Wireless Adapter".into(), text)
             }
             Kind::CableOnly => (
                 "No controller connected".into(),

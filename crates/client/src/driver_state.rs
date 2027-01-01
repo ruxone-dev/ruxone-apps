@@ -2,11 +2,11 @@
 //! The state of the drivers as one line, whether it needs the person, and
 //! which page an app opens for it.
 
-use ruxone_ipc::ReceiverState;
+use ruxone_ipc::{ControllerState, ReceiverState};
 
 use crate::follow::Link;
 use crate::installer::{Phase, Progress};
-use crate::model::{Receiver, Status};
+use crate::model::{Controller, Receiver, Status};
 use crate::setup::{Begun, Driver, Facts};
 use crate::{ClientError, wording};
 
@@ -105,7 +105,7 @@ impl DriverState {
             Some(s) if s.driver_problem.is_some() => {
                 Self::new(problem(s.driver_problem.as_ref()), "")
             }
-            Some(s) if s.driver_runs() => Self::of_driver(s),
+            Some(s) if s.driver_runs() => Self::of_driver(s, facts),
             _ => Self::without_driver(link, status, facts, begun, settled),
         };
         if let Some(p) = work {
@@ -114,7 +114,8 @@ impl DriverState {
             state.text = installing(p);
         }
         // Whoever can play is not interrupted.
-        if status.is_some_and(|s| s.controllers().next().is_some()) {
+        let works = |c: &Controller| c.state() != Some(ControllerState::Failed);
+        if status.is_some_and(|s| s.controllers().any(works)) {
             state.opens = Opens::Controllers;
         }
         state
@@ -152,13 +153,20 @@ impl DriverState {
     }
 
     /// The driver service answers.
-    fn of_driver(s: &Status) -> Self {
+    fn of_driver(s: &Status, facts: &Facts) -> Self {
         // As the packages and the setup page write it.
         let driver = s.backend.replace('_', "-");
         let of = |r: &Receiver| {
             let mut state = Self::new(Kind::of_receiver(r), &driver);
             if r.state_detail == "receiver bound to mt76x2u" && state.kind == Kind::Taken {
-                "Not finished".clone_into(&mut state.text);
+                // One button finishes it there.
+                let finish = facts.has_installer();
+                state.text = if finish {
+                    "Not finished"
+                } else {
+                    "Adapter used by a Wi-Fi driver"
+                }
+                .into();
             }
             state
         };
@@ -193,8 +201,10 @@ impl DriverState {
             Link::Starting => Kind::Connecting,
             Link::Lost(_) => Kind::Lost,
             Link::UnknownMajor(_) => Kind::TooNew,
-            // `ruxone-pads` is there: who has no adapter needs no driver.
-            Link::Up | Link::NoController if !plugged => Kind::CableOnly,
+            Link::Up if !plugged => Kind::CableOnly,
+            // `ruxone-pads` is there: with neither a driver nor an adapter,
+            // only cables are used here.
+            Link::NoController if !plugged && facts.nothing_installed() => Kind::CableOnly,
             Link::NoService if begun.stands_in(link) => Kind::NoneInstalled,
             // Read before something was installed, perhaps.
             Link::NoService if facts.nothing_installed() => Kind::Waiting,
@@ -204,6 +214,9 @@ impl DriverState {
             _ => Kind::NotRunning,
         };
         let mut state = Self::new(kind, driver);
+        if kind == Kind::CableOnly && *link == Link::NoController {
+            "None installed".clone_into(&mut state.text);
+        }
         if kind == Kind::NoneInstalled && !facts.nothing_installed() {
             // The steps that were begun still count.
             state.text = format!("{driver}, not running");
@@ -387,7 +400,22 @@ mod tests {
         let mut wifi = receivers(&["busy"]);
         wifi.receivers[0].state_detail = "receiver bound to mt76x2u".into();
         let got = state(&Link::Up, Some(&wifi), &facts(true, None));
-        check(&got, Kind::Taken, Drivers, true, "Not finished");
+        check(
+            &got,
+            Kind::Taken,
+            Drivers,
+            true,
+            "Adapter used by a Wi-Fi driver",
+        );
+
+        // One that failed is no reason to stay with it.
+        let mut failed = receivers(&["error"]);
+        failed.receivers[0].controllers.push(Controller {
+            state: "failed".into(),
+            ..Controller::default()
+        });
+        let got = state(&Link::Up, Some(&failed), &facts(true, None));
+        assert_eq!(got.opens, Drivers);
     }
 
     #[test]
@@ -428,7 +456,11 @@ mod tests {
         s.driver_problem = None;
         s.without_receiver.clear();
         let alone = |holder| state(&Link::NoController, Some(&s), &facts(false, holder));
-        assert_eq!(alone(None).opens, Opens::Controllers);
+        let text = "None installed";
+        check(&alone(None), Kind::CableOnly, opens, false, text);
+        let installed = state(&Link::NoController, Some(&s), &facts(true, None));
+        let text = "ruxone-us, no adapter";
+        check(&installed, Kind::Unplugged, opens, false, text);
         assert_eq!(alone(Some(None)).opens, Opens::Drivers);
     }
 

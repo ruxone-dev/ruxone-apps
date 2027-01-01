@@ -885,7 +885,19 @@ impl Facts {
         } else if self.ruxone_us == Service::Running {
             "It is running. There is nothing to install."
         } else if self.xone == Module::Loaded {
+            advice.steps = vec![Step {
+                title: "Unload xone".into(),
+                text: "Then unplug the adapter for a few seconds. If xone comes back, blacklist \
+                       xone_dongle and unload it again."
+                    .into(),
+                command: Some("sudo modprobe -r xone_dongle".into()),
+                ..Step::default()
+            }];
             "It stays off while xone is there: only one driver can use the adapter."
+        } else if !self.receivers.is_empty() {
+            "It is not running, although the adapter is plugged in. Unplug the adapter for a few \
+             seconds. If that does not help, restart the computer; `systemctl status ruxone-us` \
+             says why it does not start."
         } else {
             "It is not running. That is normal while the adapter is not plugged in: it starts by \
              itself. If it does not, unplug the adapter for a few seconds."

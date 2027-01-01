@@ -15,7 +15,7 @@ Programs to see and set up Xbox controllers that are connected through Microsoft
 
 ## Install
 
-1. **Install a driver first.** The apps show no controllers without one. If you have the desktop app already, its [setup page](#ruxone-controllers) names the driver for your computer and the commands, and on Fedora it can install it for you. [Which driver to use](https://github.com/ruxone-dev/ruxone/blob/main/docs/comparison.md) helps you choose, also whether you need another driver at all. With [ruxone](https://github.com/ruxone-dev/ruxone) or [ruxone-c](https://github.com/ruxone-dev/ruxone-c) the apps also need the service [`ruxoned`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxoned); [ruxone-us](https://github.com/ruxone-dev/ruxone-us) needs nothing else.
+1. **Install a driver first.** The apps show no controllers without one. If you have the desktop app already, its [Drivers page](#ruxone-controllers) names the driver for your computer and the commands, and on Fedora it can install it for you. [Which driver to use](https://github.com/ruxone-dev/ruxone/blob/main/docs/comparison.md) helps you choose, also whether you need another driver at all. With [ruxone](https://github.com/ruxone-dev/ruxone) or [ruxone-c](https://github.com/ruxone-dev/ruxone-c) the apps also need the service [`ruxoned`](https://github.com/ruxone-dev/ruxone-us/blob/main/docs/dbus.md#ruxoned); [ruxone-us](https://github.com/ruxone-dev/ruxone-us) needs nothing else.
 2. **Get the sources side by side.** The build needs a `ruxone-us` checkout beside this one:
 
    ```text
@@ -56,7 +56,7 @@ ruxonectl identify couch       # which one is it? It rumbles and its light blink
 
 If the receiver's firmware is missing, the desktop app asks once whether to download it from Microsoft. It links to Microsoft's terms; you can accept them after opening that page, and nothing is downloaded before you accept them and enter an administrator password. After "Not now" the button **Download firmware** stays on its page. This needs a driver service with interface 1.12; with an older one, use the command in the driver's README.
 
-If it says that no driver service is running, plug in the receiver: the installed driver runs only while one is there. Without an installed driver, the desktop app and `ruxone-tui` open the driver setup instead.
+If it says that no driver service is running, plug in the receiver: the installed driver runs only while one is there. Without an installed driver, the desktop app opens its Drivers page and `ruxone-tui` the driver setup instead.
 
 ## ruxonectl
 

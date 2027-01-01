@@ -226,6 +226,16 @@ impl Side {
         name
     }
 
+    /// Focus the first row that takes it, or the last one.
+    fn enter(&self, first: bool) -> bool {
+        let rows: Vec<_> = (0..).map_while(|at| self.list.row_at_index(at)).collect();
+        if first {
+            rows.iter().any(WidgetExt::grab_focus)
+        } else {
+            rows.iter().rev().any(WidgetExt::grab_focus)
+        }
+    }
+
     /// The same row, or the selected or first one when it went away.
     fn focus_again(&self, name: Option<String>) {
         let same = name.and_then(|n| find_named(self.list.upcast_ref(), &n));
@@ -281,6 +291,21 @@ impl Ui {
                         list.emit_move_cursor(step, count, extend, true);
                     }
                 });
+            // The arrow keys go on in the other list.
+            let me = Rc::downgrade(self);
+            side.list.connect_keynav_failed(move |_, direction| {
+                let to = match (at, direction) {
+                    (0, gtk::DirectionType::Down) => 1,
+                    (1, gtk::DirectionType::Up) => 0,
+                    _ => return glib::Propagation::Proceed,
+                };
+                let moved = me.upgrade().is_some_and(|ui| ui.sides()[to].enter(to == 1));
+                if moved {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
             let me = Rc::downgrade(self);
             side.list.connect_row_selected(move |_, row| {
                 if row.is_none() {
@@ -401,6 +426,17 @@ pub(super) mod tests {
             .emit_move_cursor(gtk::MovementStep::DisplayLines, 1, false, false);
         assert_eq!(focus(), Some(row(1).widget_name().to_string()));
         assert_eq!(ui.nav.list.selected_row(), shown);
+
+        // On through both lists, and back.
+        let arrow = |list: &gtk::ListBox, by: i32| {
+            list.emit_move_cursor(gtk::MovementStep::DisplayLines, by, false, false);
+            focus().unwrap()
+        };
+        assert_eq!(arrow(&ui.nav.list, 1), "rx-nav-pair");
+        assert_eq!(arrow(&ui.nav.list, 1), "rx-nav-drivers");
+        assert_eq!(arrow(&ui.places.list, 1), "rx-nav-settings");
+        assert_eq!(arrow(&ui.places.list, -1), "rx-nav-drivers");
+        assert_eq!(arrow(&ui.places.list, -1), "rx-nav-pair");
 
         let (first, second) = (row(0), row(1));
         assert!(row(2).grab_focus());
