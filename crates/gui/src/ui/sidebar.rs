@@ -151,6 +151,15 @@ impl NavItem {
     }
 }
 
+/// Whether no row below the focused one takes the focus.
+fn at_the_end(list: &gtk::ListBox) -> bool {
+    let row = list.focus_child().and_downcast::<gtk::ListBoxRow>();
+    row.is_some_and(|row| {
+        let mut below = (row.index() + 1..).map_while(|at| list.row_at_index(at));
+        !below.any(|row| row.is_sensitive())
+    })
+}
+
 /// A list of the sidebar with what its rows stand for, by row index.
 pub(super) struct Side {
     pub(super) list: gtk::ListBox,
@@ -288,6 +297,14 @@ impl Ui {
                 .connect_move_cursor(|list, step, count, extend, modify| {
                     if !modify {
                         list.stop_signal_emission_by_name("move-cursor");
+                        // A grey row at the end would take the key.
+                        if step == gtk::MovementStep::DisplayLines
+                            && count == 1
+                            && at_the_end(list)
+                            && list.keynav_failed(gtk::DirectionType::Down)
+                        {
+                            return;
+                        }
                         list.emit_move_cursor(step, count, extend, true);
                     }
                 });
@@ -437,6 +454,11 @@ pub(super) mod tests {
         assert_eq!(arrow(&ui.places.list, 1), "rx-nav-settings");
         assert_eq!(arrow(&ui.places.list, -1), "rx-nav-drivers");
         assert_eq!(arrow(&ui.places.list, -1), "rx-nav-pair");
+        row(2).set_sensitive(false);
+        assert!(row(1).grab_focus());
+        assert_eq!(arrow(&ui.nav.list, 1), "rx-nav-drivers");
+        assert_eq!(arrow(&ui.places.list, -1), row(1).widget_name());
+        row(2).set_sensitive(true);
 
         let (first, second) = (row(0), row(1));
         assert!(row(2).grab_focus());

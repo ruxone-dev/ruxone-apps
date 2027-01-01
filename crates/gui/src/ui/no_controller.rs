@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use ruxone_client::driver_state::Kind;
 use ruxone_client::pose::Pose;
-use ruxone_client::{Status, features, wording};
+use ruxone_client::{Link, Status, features, wording};
 
 use super::Ui;
 use super::widgets::{marked, named, page, page_body, pill};
@@ -18,9 +18,11 @@ const BY_ITSELF: &str = "This page goes on by itself.";
 
 impl Ui {
     pub(super) fn no_controller_page(self: &Rc<Self>) -> gtk::Widget {
-        let (drivers, status, problem) = {
+        let (drivers, status, problem, no_driver) = {
             let m = self.model.borrow();
-            (m.drivers.clone(), m.status.clone(), m.link.problem())
+            let no_driver = m.link == Link::NoController;
+            let problem = m.link.problem();
+            (m.drivers.clone(), m.status.clone(), problem, no_driver)
         };
         let runs = status.as_ref().is_some_and(Status::driver_runs);
         let mut button = None;
@@ -54,6 +56,12 @@ impl Ui {
                 }
                 ("Plug in the Xbox Wireless Adapter".into(), text)
             }
+            Kind::CableOnly if no_driver => (
+                "No controller connected".into(),
+                "Plug a controller in with a USB cable; this page updates by itself. An Xbox \
+                 Wireless Adapter needs a driver first, see Drivers."
+                    .to_owned(),
+            ),
             Kind::CableOnly => (
                 "No controller connected".into(),
                 wording::NO_CONTROLLER_HELP.to_owned(),

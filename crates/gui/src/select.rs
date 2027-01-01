@@ -4,7 +4,7 @@
 //! reconnects (after resume all of them do) is a new object.
 
 use ruxone_client::driver_state::Opens;
-use ruxone_client::{Controller, Status};
+use ruxone_client::{Controller, ControllerState, Status};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -88,6 +88,11 @@ impl Selection {
             self.page = Page::Drivers;
             return;
         }
+        // One that failed does not take the place of what was wrong before.
+        let works = |c: &&Controller| c.state() != Some(ControllerState::Failed);
+        if opens == Opens::Stay && self.page == Page::Drivers && !controllers.iter().any(works) {
+            return;
+        }
         let shown = same
             .or(chosen)
             .or(current)
@@ -96,7 +101,6 @@ impl Selection {
             if !held {
                 self.page = match opens {
                     Opens::Drivers => Page::Drivers,
-                    Opens::Stay if self.page == Page::Drivers => Page::Drivers,
                     Opens::Stay | Opens::Controllers => Page::Controllers,
                 };
             }
@@ -215,6 +219,10 @@ mod tests {
         s.follow(Some(&one), PADS, false);
         s.follow(Some(&one), Opens::Drivers, false);
         assert_eq!(*s.page(), Page::Drivers);
+        let mut failed = one.clone();
+        failed.receivers[0].controllers[0].state = "failed".into();
+        s.follow(Some(&failed), Opens::Stay, false);
+        assert_eq!(*s.page(), Page::Drivers, "the adapter starts again");
         s.open(at(1), Some(&one), Opens::Drivers);
         s.follow(Some(&one), Opens::Drivers, false);
         assert_eq!(*s.page(), at(1));
