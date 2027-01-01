@@ -11,6 +11,10 @@
 | `crates/notify` (`ruxone-notify`) | Desktop notifications as a systemd user service (`data/systemd/ruxone-notify.service`): pairing done or timed out, receiver removed, firmware missing, driver error (at most one per 10 min), authentication failed, battery low (or critical, once a driver reports it), with "Download firmware…" where the desktop app is installed; connect/disconnect off by default. |
 | `crates/fake-service` | Development only, never packaged: serves the interface with scripted scenarios (`two-pads`, `low-battery`, `busy`, `no-firmware`, …), so the apps can be tried without a receiver; `--backend` and `--features` serve as `ruxoned` does with a kernel driver that has only some features. |
 
+### The desktop app's files
+
+`crates/gui/src/ui.rs` has the window, its state (`Ui`, `Model`) and the tick that takes every result. Each page and dialog is in a file of its own in `crates/gui/src/ui/`, with its part of `impl Ui` and mostly its own checks; those of several pages are in `ui/tests.rs`. All of them run in the one test there, because GTK belongs to the thread that started it: call a new check from it. The buttons that can be remapped, with their names, are in `ruxone-client` (`buttons.rs`), for every app.
+
 ### Two services
 
 `Client::status` reads the driver service `org.ruxone.Manager1` and `org.ruxone.Pads1`, and makes one `Status` of both. Either can be missing, come, go or restart without a change for the other's controllers.
