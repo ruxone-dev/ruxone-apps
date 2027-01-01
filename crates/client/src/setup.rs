@@ -581,8 +581,8 @@ impl Facts {
         })
     }
 
-    /// What to do on this computer.
-    pub fn advice(&self) -> Advice {
+    /// Our driver that counts here; `None` without one.
+    pub fn in_use(&self) -> Option<Driver> {
         let module = self.our_module();
         if self.ruxone_us != Service::Missing {
             // A module that is loaded or can be wins over it.
@@ -595,8 +595,17 @@ impl Facts {
             });
             let at_work = self.ruxone_us == Service::Running || self.has_adapter(Driver::RuxoneUs);
             if at_work || !module_works {
-                return self.userspace_advice(module);
+                return Some(Driver::RuxoneUs);
             }
+        }
+        module.map(|(driver, _)| driver)
+    }
+
+    /// What to do on this computer.
+    pub fn advice(&self) -> Advice {
+        let module = self.our_module();
+        if self.in_use() == Some(Driver::RuxoneUs) {
+            return self.userspace_advice(module);
         }
         // One of ours that is not built or is switched off does not compete.
         let idle = module.is_some_and(|(driver, module)| match module {

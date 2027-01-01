@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::glib;
 use ruxone_client::wording;
-use ruxone_client::{Bus, Client, PreviewState, ReceiverState, Setting, TuneValue, features};
+use ruxone_client::{Bus, Client, Link, PreviewState, ReceiverState, Setting, TuneValue, features};
 use ruxone_fake_service::{
     Behaviour, CallLog, FakeService, FixedService, Kernel, TestBus, scenario,
 };
@@ -22,6 +22,7 @@ use ruxone_fake_service::{
 use super::Ui;
 use super::controller::tests::{
     chatpad_asks_before_it_types, guide_light_is_the_kept_one, rename_starts_in_the_field,
+    versions_are_shown,
 };
 use super::driver_setup::tests::{one_button_installs, setup_opens_without_a_driver};
 use super::firmware_dialog::tests::{
@@ -31,7 +32,7 @@ use super::firmware_dialog::tests::{
 };
 use super::pairing_dialog::tests::{pairing_ends_with_its_service, pairing_says_how_it_ended};
 use super::profiles::tests::profiles_are_managed;
-use super::receiver::tests::{diagnostics_are_exported, idle_time, versions_are_shown};
+use super::settings::tests::{diagnostics_are_exported, idle_time};
 use super::sidebar::tests::the_sidebar_keeps_its_rows;
 use super::tuning::tests::{deadzones_are_measured, the_last_change_is_saved};
 use super::widgets::focus_name;
@@ -140,12 +141,13 @@ impl Ui {
             .any(|l| l.is_visible() && l.label().contains(text))
     }
 
-    pub(super) fn open_page(self: &Rc<Self>, page: Page) {
-        {
-            let m = &mut *self.model.borrow_mut();
-            m.selection.open(page, m.status.as_ref());
-        }
-        self.refresh();
+    /// Open the row of that name in the sidebar.
+    pub(super) fn press_row(&self, name: &str) {
+        let name = format!("rx-{name}");
+        let row = self.widgets().into_iter().find(|w| w.widget_name() == name);
+        row.and_downcast::<gtk::ListBoxRow>()
+            .unwrap_or_else(|| panic!("no row {name}"))
+            .emit_activate();
     }
 }
 
@@ -185,7 +187,7 @@ fn reduced_driver(app: &adw::Application) {
     // What it has can be used.
     assert!(ui.button("Test rumble").is_sensitive());
     assert!(ui.button("Rename…").is_sensitive());
-    ui.open_page(Page::Advanced);
+    ui.open_page(Page::Settings);
     rest(Duration::from_millis(100));
     assert!(!ui.row("Guide button wakes the PC").is_sensitive());
     let idle = ui.row(IDLE);
@@ -228,11 +230,11 @@ fn on_a_cable(app: &adw::Application) {
     assert!(ui.says(wording::RECEIVER_NOT_NEEDED));
     assert!(!ui.says("not running") && !ui.says("No receiver"));
     let headings = || {
-        let rows = (0..).map_while(|at| ui.nav.row_at_index(at));
+        let rows = (0..).map_while(|at| ui.nav.list.row_at_index(at));
         rows.filter_map(|row| Some(row.header()?.downcast::<gtk::Label>().ok()?.label()))
             .collect::<Vec<_>>()
     };
-    assert_eq!(headings(), ["Cable"]);
+    assert_eq!(headings(), [""; 0], "one way to connect needs no heading");
     assert!(!ui.button("Turn off").is_sensitive());
     assert!(ui.button("Rename…").is_sensitive());
     assert!(ui.says("it reconnects once"));
@@ -253,7 +255,7 @@ fn on_a_cable(app: &adw::Application) {
         m.status.as_ref().map_or(0, |s| s.controllers().count())
     };
     turn("all four", || count() == 4);
-    assert_eq!(headings(), ["Controllers", "Cable"]);
+    assert_eq!(headings(), ["Xbox Wireless Adapter", "USB cable"]);
     assert_eq!(
         *ui.model.borrow().selection.page(),
         Page::Controller(second)
@@ -264,23 +266,22 @@ fn on_a_cable(app: &adw::Application) {
         s.receiver.state = ReceiverState::Absent;
     });
     turn("the receiver to go", || count() == 2);
-    ui.open_page(Page::Advanced);
+    ui.open_page(Page::Drivers);
     assert!(!ui.says("No receiver") && !ui.says("Plug in"));
     drop(driver);
     turn("the driver to go", || {
         let m = ui.model.borrow();
         m.status.as_ref().is_some_and(|s| !s.driver_runs())
     });
-    assert!(!ui.says("not running"));
-    ui.open_page(Page::Advanced);
-    assert!(ui.says("Without a receiver") && ui.says("xpad"));
+    assert!(ui.says(wording::RECEIVER_NOT_NEEDED));
+    ui.open_page(Page::Drivers);
+    assert!(ui.says("Without an adapter") && ui.says("xpad"));
     // Nothing is left: what to do, for the cable first.
     pads.update(|s| s.controllers.clear());
     turn("nobody", || count() == 0);
-    ui.model.borrow_mut().selection.close();
-    ui.refresh();
+    ui.press_row("nav-nobody");
     assert!(ui.says("No controller connected"));
-    assert_eq!(headings(), ["Controllers"]);
+    assert_eq!(headings(), [""; 0]);
     assert!(log.refused().is_empty(), "{:?}", log.refused());
     ui.window.close();
 }
@@ -312,8 +313,7 @@ fn driver_without_features(app: &adw::Application) {
     assert_eq!(stops.iter().flatten().count(), 24);
     assert!(stops.windows(2).all(|two| two[0] != two[1]));
     assert!(stops[..12].contains(&stops[23]), "back to the start");
-    let last = ui.model.borrow().nav.len() - 1;
-    let pair = ui.nav.row_at_index(i32::try_from(last).unwrap()).unwrap();
+    let pair = ui.nav.list.last_child().unwrap();
     assert!(!pair.is_sensitive());
     assert_eq!(log.calls(), []);
     assert_eq!(*ui.toasted.borrow(), [""; 0]);
@@ -357,8 +357,7 @@ fn busy_receiver_shows_the_command(app: &adw::Application) {
     turn("the state", || ui.says("Receiver used by another driver"));
     ui.button("Copy").emit_clicked();
     assert_eq!(ui.toasted.borrow().last().unwrap(), "Command copied");
-    ui.button("Receiver details").emit_clicked();
-    turn("the receiver's page", || ui.says("Event log"));
+    assert!(ui.says("045e:02fe"));
     ui.window.close();
 }
 
@@ -415,7 +414,7 @@ fn older_service(app: &adw::Application) {
     assert!(log.called("PreviewInput"), "the preview is asked for");
     assert_eq!(log.refused(), []);
     assert_eq!(*ui.toasted.borrow(), [""; 0]);
-    ui.open_page(Page::Advanced);
+    ui.open_page(Page::Settings);
     let wake = ui.row("Guide button wakes the PC");
     assert!(wake.is_sensitive() && wake.is::<adw::SwitchRow>());
     assert!(!ui.says(IDLE), "too old to say");
@@ -464,7 +463,7 @@ fn ready_with_a_warning(app: &adw::Application) {
     let svc = FakeService::start(Some(&bus.address), initial, Behaviour::default()).unwrap();
     let ui = Ui::open_for_test(app, &bus, 2);
     assert!(ui.button("Test rumble").is_sensitive());
-    ui.open_page(Page::Advanced);
+    ui.open_page(Page::Drivers);
     let warning = "The radio seems to send no beacons;";
     turn("the warning", || ui.says(warning));
     ui.row("Channel");
@@ -483,6 +482,124 @@ fn encryption_can_come_later(app: &adw::Application) {
     turn("the note", || ui.says("the link is not encrypted"));
     svc.update(|s| s.controllers[0].authenticated = true);
     turn("the note to go", || !ui.says("the link is not encrypted"));
+    ui.window.close();
+}
+
+/// The table "Where the app opens" of the design in the window, for every
+/// state of the adapter. Those without a driver service are in
+/// `setup_opens_without_a_driver`, and all rows in `driver_state`.
+fn the_state_opens_its_page(app: &adw::Application) {
+    use ReceiverState::{Absent, Busy, Error, NoAccess, NoFirmware, Ready, Starting};
+    let bus = TestBus::start().unwrap();
+    let ready = scenario("ready").unwrap();
+    let svc = FakeService::start(Some(&bus.address), ready, Behaviour::default()).unwrap();
+    let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
+    let ui = Ui::open(app, client, asked(true), None, installed());
+    turn("the state", || ui.says("ruxone-us, running"));
+    let page = || ui.model.borrow().selection.page().clone();
+    let needs = || ui.widgets().iter().any(|w| w.has_css_class("needs-you"));
+    let at = |state: ReceiverState, sub: &str, shows: Page| {
+        svc.update(|s| s.receiver.state = state);
+        turn(sub, || ui.says(sub));
+        assert_eq!(page(), shows, "{sub}");
+        let dot = matches!(state, Busy | NoFirmware | NoAccess | Error);
+        assert_eq!(needs(), dot, "{sub}");
+    };
+    at(Absent, "ruxone-us, no adapter", Page::Controllers);
+    assert!(ui.says("Plug in the Xbox Wireless Adapter"));
+    at(NoFirmware, "Firmware needed", Page::Drivers);
+    at(Starting, "Adapter starting", Page::Drivers);
+    at(Ready, "ruxone-us, running", Page::Controllers);
+    assert!(ui.says("No controller connected"));
+    at(Starting, "Adapter starting", Page::Controllers);
+    at(Busy, "Adapter used by another driver", Page::Drivers);
+    at(NoAccess, "No access to the adapter", Page::Drivers);
+    ui.button("Export");
+    at(Error, "Adapter error", Page::Drivers);
+    ui.button("Export");
+    // What the person opened stays.
+    ui.press_row("nav-settings");
+    at(Busy, "Adapter used by another driver", Page::Settings);
+    at(Ready, "ruxone-us, running", Page::Settings);
+
+    // Nor does a dialog lose its page.
+    ui.press_row("nav-nobody");
+    ui.pair();
+    turn("the dialog", || ui.window.visible_dialog().is_some());
+    rest(Duration::from_millis(300));
+    at(Error, "Adapter error", Page::Controllers);
+    ui.window.visible_dialog().unwrap().close();
+    turn("the page that waited", || page() == Page::Drivers);
+
+    // A newer service.
+    drop(svc);
+    {
+        let m = &mut *ui.model.borrow_mut();
+        m.link = Link::UnknownMajor(2);
+        m.status = None;
+    }
+    ui.refresh();
+    assert_eq!(page(), Page::Drivers);
+    assert!(ui.says("Update ruxone-apps") && needs());
+    ui.model.borrow_mut().link = Link::Lost("x".into());
+    ui.refresh();
+    assert_eq!(page(), Page::Drivers, "it stays where it is");
+    assert!(ui.says("No connection") && !needs());
+    ui.window.close();
+}
+
+/// A controller goes while its name is being typed.
+fn a_dialog_keeps_its_controller(app: &adw::Application) {
+    let bus = TestBus::start().unwrap();
+    let pads = scenario("two-pads").unwrap();
+    let svc = FakeService::start(Some(&bus.address), pads, Behaviour::default()).unwrap();
+    let ui = Ui::open_for_test(app, &bus, 2);
+    ui.button("Rename…").emit_clicked();
+    turn("the dialog", || ui.window.visible_dialog().is_some());
+    rest(Duration::from_millis(300));
+    svc.update(|s| {
+        s.controllers.clear();
+        s.receiver.state = ReceiverState::Error;
+    });
+    turn("the sidebar", || ui.says("Adapter error"));
+    assert!(ui.says("Controllers appear here"));
+    ui.button("Test rumble");
+    ui.window.visible_dialog().unwrap().close();
+    turn("the other page", || {
+        *ui.model.borrow().selection.page() == Page::Drivers
+    });
+    assert!(!ui.says("Test rumble"));
+    ui.window.close();
+}
+
+/// Each adapter has its data, and pairing names the one it uses.
+fn several_adapters(app: &adw::Application) {
+    let bus = TestBus::start().unwrap();
+    let pads = scenario("two-pads").unwrap();
+    let _svc = FakeService::start(Some(&bus.address), pads, Behaviour::default()).unwrap();
+    let ui = Ui::open_for_test(app, &bus, 2);
+    ui.pair();
+    turn("the dialog", || ui.window.visible_dialog().is_some());
+    assert!(!ui.says("Pairs with"), "there is only one");
+    // Closing does nothing before it is open.
+    rest(Duration::from_millis(500));
+    ui.close_pairing();
+    turn("the end", || ui.window.visible_dialog().is_none());
+    {
+        let m = &mut *ui.model.borrow_mut();
+        let all = &mut m.status.as_mut().unwrap().receivers;
+        let mut second = all[0].clone();
+        second.path = second.path.replace("receiver0", "receiver1");
+        second.controllers.clear();
+        all[0].state = "no-firmware".into();
+        all.push(second);
+    }
+    ui.press_row("nav-drivers");
+    assert!(ui.says("Xbox Wireless Adapter 0: Firmware needed"));
+    assert!(ui.says("Xbox Wireless Adapter 1"));
+    ui.pair();
+    assert!(ui.says("Pairs with Xbox Wireless Adapter 1 (045e:02fe)"));
+    ui.close_pairing();
     ui.window.close();
 }
 
@@ -583,7 +700,7 @@ fn page_stays_where_it_is(app: &adw::Application) {
     stays("a report");
     assert_eq!(has_focus().as_deref(), Some("rx-rumble"));
     // Another page starts at its top.
-    ui.open_page(Page::Advanced);
+    ui.open_page(Page::Settings);
     rest(Duration::from_millis(100));
     assert!(adjustment().value() < 1.0);
     clock.disconnect(handler);
@@ -665,7 +782,7 @@ fn old_pages_are_freed(app: &adw::Application) {
             .collect()
     };
     let shown = ui.model.borrow().selection.page().clone();
-    for page in [shown, Page::Advanced] {
+    for page in [shown, Page::Drivers, Page::Settings] {
         ui.open_page(page.clone());
         rest(Duration::from_millis(100));
         let old = weak(ui.widgets());
@@ -730,6 +847,9 @@ fn the_window_follows_the_feature_list() {
     the_sidebar_keeps_its_rows(&app);
     profiles_are_managed(&app);
     busy_receiver_shows_the_command(&app);
+    the_state_opens_its_page(&app);
+    a_dialog_keeps_its_controller(&app);
+    several_adapters(&app);
     setup_opens_without_a_driver(&app);
     one_button_installs(&app);
     older_service(&app);

@@ -153,6 +153,26 @@ pub fn connection(c: &Controller) -> &'static str {
     }
 }
 
+/// How a controller is connected, as a heading for people.
+pub fn connection_heading(c: &Controller) -> &'static str {
+    match c.connection.as_str() {
+        "" | connection::RECEIVER => "Xbox Wireless Adapter",
+        connection::CABLE => "USB cable",
+        _ => connection(c),
+    }
+}
+
+/// How an adapter is named beside others: with the number that `ruxonectl`
+/// takes, if there are several.
+pub fn adapter_name(s: &Status, r: &Receiver) -> String {
+    let name = "Xbox Wireless Adapter";
+    if s.receivers.len() > 1 {
+        format!("{name} {}", r.name().trim_start_matches("receiver"))
+    } else {
+        name.into()
+    }
+}
+
 /// In place of the receiver's state while nobody needs one
 /// ([`Status::does_without_receiver`]).
 pub const RECEIVER_NOT_NEEDED: &str = "Not needed for the cable";

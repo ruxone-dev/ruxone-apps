@@ -26,7 +26,7 @@ const PAIR_FAILED: &str = "A controller was found, but it could not be authentic
      and on again, then try again.";
 
 const PAIR_NOT_READY: &str =
-    "The receiver is not ready. Check that it is plugged in, then try again.";
+    "The adapter is not ready. Check that it is plugged in, then try again.";
 
 const PAIR_NOT_OPENED: &str = "The driver did not start pairing. Try again.";
 
@@ -151,7 +151,7 @@ impl Ui {
     pub(super) fn pair(self: &Rc<Self>) {
         let Some(r) = self.pair_receiver() else {
             let why = self.no_pairing().map(wording::sentence);
-            self.toast(why.as_deref().unwrap_or("No receiver is ready for pairing"));
+            self.toast(why.as_deref().unwrap_or("No adapter is ready for pairing"));
             return;
         };
         if self.pairing.borrow().is_some() {
@@ -172,6 +172,22 @@ impl Ui {
             .justify(gtk::Justification::Center)
             .build();
         body.append(&text);
+        // With several adapters, the one that the controller then belongs to.
+        let several = {
+            let m = self.model.borrow();
+            let s = m
+                .status
+                .as_ref()
+                .filter(|s| s.present_receivers().len() > 1);
+            s.map(|s| wording::adapter_name(s, &r))
+        };
+        if let Some(name) = several {
+            let id = format!("{:04x}:{:04x}", r.vendor_id, r.product_id);
+            let with = dim(&format!("Pairs with {name} ({id})"));
+            with.set_justify(gtk::Justification::Center);
+            with.set_xalign(0.5);
+            body.append(&with);
+        }
         let countdown = gtk::Label::builder()
             .label("…")
             .css_classes(["pair-countdown"])
@@ -410,7 +426,7 @@ pub(super) mod tests {
         let svc = FakeService::start(Some(&bus.address), ready, behaviour).unwrap();
         let client = Client::connect(&Bus::Address(bus.address.clone())).unwrap();
         let ui = Ui::open(app, client, asked(true), None, installed());
-        turn("the first page", || ui.says("No controllers connected"));
+        turn("the first page", || ui.says("No controller connected"));
         assert!(!ui.says("Channel"), "no receiver data at first");
         ui.widgets()
             .into_iter()
@@ -421,8 +437,10 @@ pub(super) mod tests {
         let step = || ui.pairing.borrow().as_ref().map(|p| p.step.get());
         turn("the controller", || step() == Some(PairStep::Paired));
         assert!(ui.says("Xbox Series X|S controller is paired and ready to use."));
+        assert!(ui.says("No controller connected"), "behind the dialog");
         ui.button("Done").emit_clicked();
         turn("the dialog to close", || step().is_none());
+        turn("the new one", || !ui.says("No controller connected"));
 
         // Closed without a controller, longer ago than one needs.
         ui.pair();
@@ -447,7 +465,7 @@ pub(super) mod tests {
         // The receiver is unplugged meanwhile. "Try again" says so too.
         let ready = scenario("ready").unwrap();
         let svc = FakeService::start(Some(&bus.address), ready, Behaviour::default()).unwrap();
-        turn("the next service", || ui.says("No controllers connected"));
+        turn("the next service", || ui.says("No controller connected"));
         ui.pair();
         turn("the next window", || step() == Some(PairStep::Open));
         svc.update(|s| s.receiver.state = ReceiverState::Absent);
@@ -460,21 +478,21 @@ pub(super) mod tests {
 
         // While it starts there is nothing to press.
         svc.update(|s| s.receiver.state = ReceiverState::Starting);
-        turn("the start", || ui.says("This page updates by itself."));
-        assert!(ui.says("Receiver starting") && !ui.says("No controllers connected"));
+        turn("the start", || ui.says("Adapter starting"));
+        assert!(!ui.says("No controller connected"));
         // A warning about controllers that do not connect belongs here.
         svc.update(|s| {
             s.receiver.state = ReceiverState::Ready;
             s.receiver.detail = "no beacons counted".into();
         });
         turn("the warning", || ui.says("No beacons counted."));
-        assert!(ui.says("No controllers connected"));
+        assert!(ui.says("No controller connected"));
 
-        // To the receiver's data and back, until a controller comes.
-        ui.button("Receiver details").emit_clicked();
+        // To the adapter's data and back.
+        ui.press_row("nav-drivers");
         turn("the data", || ui.says("Channel"));
-        ui.nav.row_at_index(0).unwrap().emit_activate();
-        turn("the way back", || ui.says("No controllers connected"));
+        ui.press_row("nav-nobody");
+        turn("the way back", || ui.says("No controller connected"));
         ui.window.close();
     }
 }

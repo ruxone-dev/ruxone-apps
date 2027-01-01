@@ -149,19 +149,20 @@ Drivers differ in what they support. What the running one lacks, `ruxonectl` ref
 
 ## ruxone-controllers
 
-- **Driver setup:** shows your system, kernel, Secure Boot, the receiver and which drivers and services are installed. It recommends one driver and says why. On Fedora 44 and 45 it can install, change and remove a driver for you, after the administrator password. On other systems it changes nothing itself and gives the commands to copy. It opens by itself while no ruxone driver is installed; later it is under **Receiver** in the sidebar. For xone and xpadneo it links to their own instructions.
+- **Side bar:** the controllers with their batteries, and below them **Drivers** and **Settings**. Headings say how the controllers are connected when they use more than one way. A dot at **Drivers** means that something there needs you, and the line under it says what.
+- **Drivers:** shows your system, kernel, Secure Boot, the adapter and which drivers and services are installed. It recommends one driver and says why. On Fedora 44 and 45 it can install, change and remove a driver for you, after the administrator password. On other systems it changes nothing itself and gives the commands to copy. It opens by itself while no ruxone driver is installed or the adapter cannot be used, unless a controller works. A page that you opened yourself stays, and no page changes behind an open dialog. For xone and xpadneo it links to their own instructions.
 - **Controller page:** a drawing whose buttons, triggers and sticks follow the controller while the page is open. It shows what games get, so a remapped button or swapped sticks light up where games see them. "Describe the input in text" under it turns on a line that names the input, also for screen readers, at most four times a second.
 - **Pairing:** the window says when a controller has paired, or that none was found.
 - **Another driver has the receiver:** the app shows the command that unloads it, with a button to copy it.
-- **Receiver page:** also shows a warning of the driver about a receiver that is ready, such as a radio that seems to send nothing.
+- **Adapter data** is on the same page: state, channel, firmware and slots, also a warning of the driver about an adapter that is ready, such as a radio that seems to send nothing. With several adapters each has its own part, and the pairing window names the one it uses.
 - **Stick preview:** shows where the stick is and where games get it. With a driver that does not offer `PreviewInput`, it shows only where games get it.
 - **Measure deadzones…** beside the stick preview, does the same as `m` in `ruxone-tui` and shows the old and the new values before you set them.
-- **Idle controllers:** open **Receiver** in the sidebar; **Switch off idle controllers** is at the top. It offers 5 minutes to 4 hours and never; `ruxonectl idle` sets any other time.
-- **Controllers on a USB cable** have their own heading in the sidebar, [as above](#ruxonectl). The first setting of such a controller makes it reconnect once, and the page says so before.
+- **Idle controllers:** open **Settings**; **Switch off idle controllers** is at the top, with the switch for waking the PC. It offers 5 minutes to 4 hours and never; `ruxonectl idle` sets any other time.
+- **Controllers on a USB cable** have their own heading in the side bar beside others, [as above](#ruxonectl). The first setting of such a controller makes it reconnect once, and the page says so before.
 - **Greyed-out rows:** the running driver cannot do that. One line says why.
 - **Look:** light and dark. The accent is orange, or the system's where libadwaita 1.6 or newer and the desktop offer one.
-- **Keyboard and screen reader:** the app works with the keyboard alone and was tried with the screen reader Orca. In the sidebar the arrow keys move and Enter opens.
-- **For a bug report,** open **Receiver** in the sidebar (or **Receiver details** when no controller is connected or something is wrong) and press **Export** under Diagnostics. It writes the same file to the same place as `e` in `ruxone-tui`. **Show in folder** opens it in the file manager.
+- **Keyboard and screen reader:** the app works with the keyboard alone and was tried with the screen reader Orca. In the side bar the arrow keys move and Enter opens.
+- **For a bug report,** open **Settings** and press **Export**. It writes the same file to the same place as `e` in `ruxone-tui`. **Show in folder** opens it in the file manager. The event log is there too.
 - **For development,** `ruxone-controllers --session` talks to the session bus (the fake service, or `ruxone-usd --bus session`).
 
 ## ruxone-notify

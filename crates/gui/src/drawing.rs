@@ -285,6 +285,18 @@ pub fn svg(pose: &Pose, p: &Palette, scale: f64) -> String {
 }
 
 /// A label beside a part, never lit.
+/// The adapter as SVG: a plain USB stick, drawn for ruxone as well.
+pub fn adapter_svg(p: &Palette, scale: f64) -> String {
+    let (w, h) = (60.0 * scale, 82.0 * scale);
+    let Palette {
+        body, part, line, ..
+    } = p;
+    let lit = &p.lit;
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 60 82" stroke="{line}" stroke-width="2"><rect x="11" y="2" width="38" height="26" rx="3" fill="{part}"/><rect x="19" y="9" width="7" height="7" fill="{line}" stroke="none"/><rect x="34" y="9" width="7" height="7" fill="{line}" stroke="none"/><rect x="3" y="24" width="54" height="56" rx="12" fill="{body}"/><circle cx="30" cy="51" r="10" fill="none" stroke="{lit}" stroke-width="4"/></svg>"#
+    )
+}
+
 fn label_at(x: u32, y: u32, t: &str, ink: &str) -> String {
     format!(
         r#"<text x="{x}" y="{y}" font-family="sans-serif" font-weight="600" font-size="10" text-anchor="middle" dominant-baseline="central" fill="{ink}" opacity=".75">{t}</text>"#

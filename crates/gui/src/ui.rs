@@ -8,9 +8,11 @@ mod buttons;
 mod controller;
 mod driver_setup;
 mod firmware_dialog;
+mod no_controller;
 mod pairing_dialog;
 mod profiles;
 mod receiver;
+mod settings;
 mod sidebar;
 #[cfg(test)]
 mod tests;
@@ -29,26 +31,26 @@ use adw::prelude::*;
 use gtk::glib;
 use ruxone_client::desktop::DOWNLOAD_FIRMWARE;
 use ruxone_client::diagnostics;
+use ruxone_client::driver_state::{DriverState, Kind};
 use ruxone_client::edits::{Changes, Edits};
 use ruxone_client::follow::{Update, follow};
 use ruxone_client::guide::GuideLights;
 use ruxone_client::input::InputTest;
 use ruxone_client::installer::{InstallError, Preview, Progress};
-use ruxone_client::pose::Pose;
+
 use ruxone_client::setup::{self, Begun, Facts};
 use ruxone_client::wording;
 use ruxone_client::{
     Bus, Client, ClientError, Controller, Event, GuideLightSetting, Link, Receiver as Rcv, Setting,
-    Status, StickPreview, features,
+    Status, StickPreview,
 };
 
 use self::controller::Live;
 use self::pairing_dialog::{PairStep, Pairing};
-use self::receiver::receiver_help;
-use self::sidebar::{NavItem, nav_heading};
+use self::sidebar::Side;
 use self::tuning::PreviewWidgets;
 pub use self::widgets::system_accent;
-use self::widgets::{find_named, focus_name, focus_on, local_time, marked, name_rest, named, pill};
+use self::widgets::{find_named, focus_name, focus_on, local_time, name_rest};
 use crate::deadzone::Measuring;
 use crate::firmware::{Asked, Work};
 use crate::install;
@@ -60,6 +62,9 @@ const COLLAPSE: &str = "max-width: 760sp";
 const INPUT_RETRY: Duration = Duration::from_secs(3);
 
 const LOG_LINES: usize = 500;
+
+/// A driver service needs this long at most once the adapter is plugged in.
+const STARTS_WITHIN: Duration = Duration::from_secs(5);
 
 /// A number that did not change for this long is sent.
 const RESTS: Duration = Duration::from_millis(300);
@@ -99,6 +104,8 @@ struct LogLine {
     redacted: String,
 }
 
+type Shown = (Option<Status>, Link, Selection, Facts, Begun, DriverState);
+
 struct Model {
     /// What is installed on this computer.
     facts: Facts,
@@ -110,8 +117,6 @@ struct Model {
     input: Option<InputTest>,
     /// The live stick preview above the tuning rows (sticks before tuning).
     preview: Option<StickPreview>,
-    /// What the sidebar shows, by row index.
-    nav: Vec<NavItem>,
     guide_lights: GuideLights,
     log: VecDeque<LogLine>,
     /// The last diagnostics export of this run.
@@ -121,13 +126,18 @@ struct Model {
     /// live input.
     describe: bool,
     caption: String,
-    /// The page was rebuilt for this status and selection (Advanced looks
-    /// different when it was opened than when it stands in).
-    shown: Option<(Option<Status>, Link, Selection, Facts, Begun)>,
+    /// What the page was rebuilt for.
+    shown: Option<Shown>,
     /// The firmware installation started here.
     firmware: Option<Work>,
-    /// The page the content shows now.
-    built: Option<Page>,
+    /// The page the content shows now, and whether it tells what to do.
+    built: Option<(Page, bool)>,
+    drivers: DriverState,
+    /// Since when no service answers although an adapter is plugged in.
+    missing: Option<Instant>,
+    /// That was different before in this run, so a service may be about to
+    /// start; else it had its time.
+    was_fine: bool,
 }
 
 /// A bus call that waits, as [`Ui::start_call`] runs it.
@@ -136,7 +146,11 @@ type Action = Box<dyn FnOnce(&Client) -> Msg + Send>;
 pub struct Ui {
     window: adw::ApplicationWindow,
     split: adw::NavigationSplitView,
-    nav: gtk::ListBox,
+    /// The controllers in the sidebar, and the places below them.
+    nav: Side,
+    places: Side,
+    /// The text of the event log while that is open.
+    log_view: glib::WeakRef<gtk::Label>,
     content: adw::NavigationPage,
     holder: adw::Bin,
     toasts: adw::ToastOverlay,
@@ -245,74 +259,7 @@ impl Ui {
     ) -> Rc<Self> {
         let (tx, rx) = mpsc::channel();
         let ui = Rc::new(Self::build(app, client, tx, asked, exports, root));
-        // Once: the rows are rebuilt, the handler looks them up by index.
-        let me = Rc::downgrade(&ui);
-        ui.nav.connect_row_activated(move |_, row| {
-            let Some(ui) = me.upgrade() else { return };
-            let Ok(at) = usize::try_from(row.index()) else {
-                return;
-            };
-            let target = ui.model.borrow().nav.get(at).cloned();
-            let Some(target) = target else { return };
-            match target.page() {
-                Some(page) => {
-                    {
-                        let m = &mut *ui.model.borrow_mut();
-                        let on_setup = shows_setup(m) && *m.selection.page() != Page::Setup;
-                        if page == Page::Advanced && on_setup {
-                            // Setup stands in for the receiver's page, which
-                            // has a button of its own there.
-                        } else if page == Page::Advanced && m.selection.stands_in() {
-                            // Open already: back to what there is to do.
-                            m.selection.close();
-                        } else {
-                            m.selection.open(page, m.status.as_ref());
-                        }
-                        // The page can be the same, opened by the person.
-                        m.shown = None;
-                    }
-                    ui.refresh();
-                    ui.split.set_show_content(true);
-                }
-                None => ui.pair(),
-            }
-        });
-        // Not a row: the keys would stop there.
-        let me = Rc::downgrade(&ui);
-        ui.nav.set_header_func(move |row, _| {
-            let Some(ui) = me.upgrade() else { return };
-            let at = usize::try_from(row.index()).ok();
-            let heading = at.and_then(|at| nav_heading(&ui.model.borrow().nav, at));
-            let heading = heading.map(|text| {
-                gtk::Label::builder()
-                    .label(text)
-                    .xalign(0.0)
-                    .css_classes(["heading", "dim-label", "nav-heading"])
-                    .build()
-            });
-            row.set_header(heading.as_ref());
-        });
-        // Only Enter opens a page, so the keys move the focus and leave the
-        // selection with the page shown.
-        ui.nav
-            .connect_move_cursor(|nav, step, count, extend, modify| {
-                if !modify {
-                    nav.stop_signal_emission_by_name("move-cursor");
-                    nav.emit_move_cursor(step, count, extend, true);
-                }
-            });
-        let me = Rc::downgrade(&ui);
-        ui.nav.connect_row_selected(move |_, row| {
-            if row.is_none() {
-                return;
-            }
-            let me = me.clone();
-            glib::idle_add_local_once(move || {
-                if let Some(ui) = me.upgrade() {
-                    ui.select_shown();
-                }
-            });
-        });
+        ui.connect_sidebar();
         let me = Rc::downgrade(&ui);
         ui.window.connect_focus_widget_notify(move |window| {
             let Some(ui) = me.upgrade() else { return };
@@ -321,7 +268,9 @@ impl Ui {
                 return;
             };
             if window.visible_dialog().is_none() {
-                let ours = focus.is_ancestor(&ui.holder) || focus.is_ancestor(&ui.nav);
+                let sidebar = ui.split.sidebar();
+                let in_sidebar = sidebar.is_some_and(|s| focus.is_ancestor(&s));
+                let ours = focus.is_ancestor(&ui.holder) || in_sidebar;
                 *ui.place.borrow_mut() = focus_name(ours.then_some(focus));
             }
         });
@@ -333,12 +282,13 @@ impl Ui {
             if window.visible_dialog().is_some() {
                 return;
             }
-            let Some(place) = ui.place.borrow().clone() else {
-                return;
-            };
+            let place = ui.place.borrow().clone();
             let me = me.clone();
             glib::idle_add_local_once(move || {
-                if let Some(ui) = me.upgrade()
+                let Some(ui) = me.upgrade() else { return };
+                // The page that had to wait for the dialog.
+                ui.refresh();
+                if let Some(place) = place
                     && ui.window.visible_dialog().is_none()
                     && focus_name(gtk::prelude::GtkWindowExt::focus(&ui.window)).as_ref()
                         != Some(&place)
@@ -407,16 +357,20 @@ impl Ui {
         exports: Option<PathBuf>,
         root: PathBuf,
     ) -> Self {
-        let nav = gtk::ListBox::new();
-        nav.add_css_class("navigation-sidebar");
+        let (nav, places) = (Side::new(), Side::new());
         let side = adw::ToolbarView::new();
         side.add_top_bar(&adw::HeaderBar::new());
-        side.set_content(Some(
+        let lists = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        lists.append(
             &gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
-                .child(&nav)
+                .vexpand(true)
+                .child(&nav.list)
                 .build(),
-        ));
+        );
+        lists.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        lists.append(&places.list);
+        side.set_content(Some(&lists));
         let sidebar = adw::NavigationPage::new(&side, "ruxone");
 
         let holder = adw::Bin::new();
@@ -450,6 +404,8 @@ impl Ui {
             window,
             split,
             nav,
+            places,
+            log_view: glib::WeakRef::new(),
             content,
             holder,
             toasts,
@@ -465,7 +421,6 @@ impl Ui {
                 selection: Selection::default(),
                 input: None,
                 preview: None,
-                nav: Vec::new(),
                 guide_lights: GuideLights::default(),
                 log: VecDeque::new(),
                 exported: None,
@@ -475,6 +430,16 @@ impl Ui {
                 shown: None,
                 firmware: None,
                 built: None,
+                drivers: DriverState::of(
+                    &Link::Starting,
+                    None,
+                    &Facts::default(),
+                    &Begun::default(),
+                    None,
+                    true,
+                ),
+                missing: None,
+                was_fine: false,
             }),
             live: RefCell::new(None),
             preview: RefCell::new(None),
@@ -635,6 +600,7 @@ impl Ui {
         }
         if changed {
             self.refresh();
+            self.update_log();
         }
         self.sync_input();
         self.paint_live();
@@ -757,24 +723,39 @@ impl Ui {
 
     /// Rebuild the sidebar and the page when what they show changed.
     fn refresh(self: &Rc<Self>) {
-        {
+        // Behind a dialog no other page opens; that waits until it closes.
+        let held = self.window.visible_dialog().is_some();
+        let (gone, drivers) = {
             let m = &mut *self.model.borrow_mut();
-            m.selection.follow(m.status.as_ref());
             m.begun.follow(&m.link, m.status.as_ref(), &m.facts);
+            m.follow_drivers();
+            m.selection.follow(m.status.as_ref(), m.drivers.opens, held);
             let now = (
                 m.status.clone(),
                 m.link.clone(),
                 m.selection.clone(),
                 m.facts.clone(),
                 m.begun.clone(),
+                m.drivers.clone(),
             );
             if m.shown.as_ref() == Some(&now) {
                 return;
             }
             m.shown = Some(now);
+            let gone = match m.selection.page() {
+                Page::Controller(path) => {
+                    let s = m.status.as_ref();
+                    s.and_then(|s| s.controller_by_path(path)).is_none()
+                }
+                _ => false,
+            };
+            (gone, m.drivers.clone())
+        };
+        self.build_nav(&drivers);
+        // A controller that went away behind a dialog: nothing else to show.
+        if !gone {
+            self.build_page();
         }
-        self.build_nav();
-        self.build_page();
     }
 
     fn build_page(self: &Rc<Self>) {
@@ -782,99 +763,43 @@ impl Ui {
         *self.preview.borrow_mut() = None;
         // The new page's caption starts over.
         self.model.borrow_mut().caption.clear();
-        let (on_setup, facts, block, page, status, advanced) = {
+        let (facts, page, status, known) = {
             let m = self.model.borrow();
             (
-                shows_setup(&m),
                 m.facts.clone(),
-                blocking(&m),
                 m.selection.page().clone(),
                 m.status.clone(),
-                m.selection.advanced_opened(),
+                m.drivers.kind != Kind::Connecting,
             )
         };
-        // A blocking state replaces every page but an Advanced the person
-        // opened (it says why).
-        let (title, child): (String, gtk::Widget) = match (block, page, status) {
-            _ if on_setup => ("Driver setup".into(), self.setup_page(&facts)),
-            (Some((title, text)), page, status) if page != Page::Advanced || !advanced => {
-                let body = gtk::Box::new(gtk::Orientation::Vertical, 24);
-                if let Some(command) = wording::command_in(&text) {
-                    body.append(&self.command_box(command));
-                }
-                let receiver = status.as_ref().and_then(Status::receiver);
-                if let Some((s, r)) = status.as_ref().zip(receiver)
-                    && let Some(button) = self.firmware_button(s, r)
-                {
-                    button.add_css_class("suggested-action");
-                    button.set_halign(gtk::Align::Center);
-                    body.append(&button);
-                }
-                (
-                    "ruxone Controllers".into(),
-                    self.status_page(&title, &text, &body),
-                )
-            }
-            // Nothing connected yet: how to begin, not the receiver's data.
-            (_, Page::Advanced, Some(s))
-                if !advanced && !s.present_receivers().iter().any(|r| r.is_ready()) =>
-            {
-                let state = s.receiver().map_or("No receiver", wording::receiver_title);
-                let body = gtk::Box::new(gtk::Orientation::Vertical, 24);
-                let page = self.status_page(state, "This page updates by itself.", &body);
-                ("ruxone Controllers".into(), page)
-            }
-            (_, Page::Advanced, Some(s)) if !advanced && s.offers(features::PAIRING) => {
-                let body = gtk::Box::new(gtk::Orientation::Vertical, 24);
-                let pair = named(pill("Pair a controller", "suggested-action"), "pair-first");
-                pair.set_halign(gtk::Align::Center);
-                let me = Rc::downgrade(self);
-                pair.connect_clicked(move |_| {
-                    if let Some(ui) = me.upgrade() {
-                        ui.pair();
-                    }
-                });
-                body.append(&pair);
-                let mut text = "Press the Xbox button on a controller that was paired before, \
-                     or pair a new one."
-                    .to_owned();
-                // A warning here is about controllers that do not connect.
-                let notes = s.present_receivers().into_iter();
-                if let Some(note) = notes.filter_map(wording::receiver_note).next() {
-                    text.push_str(&format!("\n\n{note}"));
-                }
-                let page = self.status_page("No controllers connected", &text, &body);
-                ("ruxone Controllers".into(), page)
-            }
-            (_, Page::Controller(path), Some(s)) => match s.controller_by_path(&path) {
-                Some(c) => (wording::controller_title(c), self.controller_page(&s, c)),
-                None => ("Receiver".into(), self.advanced_page()),
-            },
-            _ => ("Receiver".into(), self.advanced_page()),
+        let controller = match &page {
+            Page::Controller(path) => status
+                .as_ref()
+                .and_then(|s| Some((s, s.controller_by_path(path)?))),
+            _ => None,
         };
+        let (title, child): (String, gtk::Widget) = match (&page, controller) {
+            (_, Some((s, c))) => (wording::controller_title(c), self.controller_page(s, c)),
+            (Page::Drivers, _) => ("Drivers".into(), self.drivers_page(&facts)),
+            (Page::Settings, _) => ("Settings".into(), self.settings_page()),
+            (Page::Controllers | Page::Controller(_), _) => {
+                ("Controllers".into(), self.no_controller_page())
+            }
+        };
+        // A narrow window shows the sidebar first, where nothing says what to
+        // do about a missing driver, adapter or controller.
+        let tells = known && matches!(page, Page::Drivers | Page::Controllers);
         // The same page again (a status refresh): keep focus and scroll.
         let same = {
+            let now = Some((page, tells));
             let mut m = self.model.borrow_mut();
-            let page = if on_setup {
-                Page::Setup
-            } else {
-                m.selection.page().clone()
-            };
-            let page = Some(page);
-            let same = m.built == page;
-            m.built = page;
+            let same = m.built == now;
+            m.built = now;
             same
         };
         self.content.set_title(&title);
-        if on_setup && !same {
-            // A narrow window shows the sidebar first, where nothing says
-            // what to do.
+        if tells && !same {
             self.split.set_show_content(true);
-        }
-        // A status page scrolls by itself.
-        if !child.is::<adw::Clamp>() {
-            self.holder.set_child(Some(&child));
-            return;
         }
         let kept = same
             .then(|| self.holder.child())
@@ -911,78 +836,51 @@ impl Ui {
         viewport.set_scroll_to_focus(true);
     }
 
-    /// A page with a title, what to do, `body`, and the way to the receiver's
-    /// page with its diagnostics.
-    fn status_page(self: &Rc<Self>, title: &str, text: &str, body: &gtk::Box) -> gtk::Widget {
-        let details = named(pill("Receiver details", ""), "details");
-        details.set_halign(gtk::Align::Center);
-        self.opens(&details, Page::Advanced);
-        body.append(&details);
-        if self.model.borrow().link.is_without_driver() {
-            let setup = named(pill("Driver setup", ""), "setup");
-            setup.set_halign(gtk::Align::Center);
-            self.opens(&setup, Page::Setup);
-            body.append(&setup);
+    /// The person opened `page`.
+    fn open_page(self: &Rc<Self>, page: Page) {
+        {
+            let m = &mut *self.model.borrow_mut();
+            m.selection.open(page, m.status.as_ref(), m.drivers.opens);
+            // The page can be the same, now opened by the person.
+            m.shown = None;
         }
-        let picture = self.picture(&Pose::idle(""), 0.6);
-        body.append(
-            &adw::Clamp::builder()
-                .maximum_size(240)
-                .child(&picture)
-                .build(),
-        );
-        adw::StatusPage::builder()
-            .title(glib::markup_escape_text(title))
-            .description(marked(text))
-            .child(body)
-            .build()
-            .upcast()
+        self.refresh();
+        self.split.set_show_content(true);
     }
 
     fn opens(self: &Rc<Self>, button: &gtk::Button, page: Page) {
         let me = Rc::downgrade(self);
         button.connect_clicked(move |_| {
-            let Some(ui) = me.upgrade() else { return };
-            {
-                let m = &mut *ui.model.borrow_mut();
-                m.selection.open(page.clone(), m.status.as_ref());
-                // The page can be the same, now opened by the person.
-                m.shown = None;
+            if let Some(ui) = me.upgrade() {
+                ui.open_page(page.clone());
             }
-            ui.refresh();
         });
     }
 }
 
-/// The setup page is open, or opens by itself ([`Begun::stands_in`]).
-fn shows_setup(m: &Model) -> bool {
-    let page = m.selection.page();
-    let opened_advanced = *page == Page::Advanced && m.selection.advanced_opened();
-    // The service may start in the middle of an installation, and how it ended
-    // is told here until it is closed. A controller that works comes first.
-    let working = m.install.progress().is_some()
-        && (m.link.is_without_driver() || !matches!(page, Page::Controller(_)));
-    *page == Page::Setup || ((m.begun.stands_in(&m.link) || working) && !opened_advanced)
-}
-
-/// Title and text of a state that blocks the controller pages.
-fn blocking(m: &Model) -> Option<(String, String)> {
-    if let Some(problem) = m.link.problem() {
-        return Some(problem);
+impl Model {
+    /// Read the state of the drivers off the rest.
+    fn follow_drivers(&mut self) {
+        let runs = self.status.as_ref().is_some_and(Status::driver_runs);
+        let known = self.link.is_without_driver() || self.link == Link::Up;
+        if known && !runs && !self.facts.receivers.is_empty() {
+            let now = Instant::now();
+            self.missing.get_or_insert(now);
+        } else {
+            self.missing = None;
+            self.was_fine |= known;
+        }
+        let settled =
+            !self.was_fine || self.missing.is_some_and(|at| at.elapsed() >= STARTS_WITHIN);
+        self.drivers = DriverState::of(
+            &self.link,
+            self.status.as_ref(),
+            &self.facts,
+            &self.begun,
+            self.install.progress(),
+            settled,
+        );
     }
-    let s = m.status.as_ref()?;
-    // It can be used, whatever the receiver does.
-    if !s.without_receiver.is_empty() {
-        return None;
-    }
-    let Some(r) = s.receiver() else {
-        return Some((
-            "No receiver reported".into(),
-            "The driver service runs but reports no receiver.".into(),
-        ));
-    };
-    let help = receiver_help(s, r, m.firmware.as_ref())?;
-    Some((wording::receiver_title(r).to_owned(), help))
 }
 
 /// Events that are worth a toast; the rest only goes to the log.

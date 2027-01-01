@@ -10,6 +10,7 @@ mod client;
 pub mod deadzone;
 pub mod desktop;
 pub mod diagnostics;
+pub mod driver_state;
 pub mod edits;
 mod error;
 pub mod events;

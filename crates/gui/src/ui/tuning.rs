@@ -135,7 +135,7 @@ impl Ui {
         }
         let Some(c) = (match m.selection.page() {
             Page::Controller(path) => m.status.as_ref().and_then(|s| s.controller_by_path(path)),
-            Page::Advanced | Page::Setup => None,
+            Page::Controllers | Page::Drivers | Page::Settings => None,
         })
         .cloned() else {
             return;
