@@ -2,7 +2,7 @@
 # Maintainer: ruxone-apps maintainers <ruxone.dev@gmail.com>
 pkgbase=ruxone-apps
 pkgname=('ruxone-apps' 'ruxone-controllers')
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 url=https://github.com/ruxone-dev/ruxone-apps
 arch=('x86_64')

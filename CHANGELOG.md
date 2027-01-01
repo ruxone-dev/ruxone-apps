@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 (2027-01-01)
+
+Swapped sticks and the profile button need ruxone-us or ruxoned 0.4.0, controllers on a USB cable need the new package `ruxone-pads` 0.4.0. The side bar was tried with simulated controllers only.
+
+### Features
+
+- Show controllers on a USB cable (tried with one Series S) [92eee15]
+- A switch to swap the two sticks (tested on a Series S, with ruxone-us and ruxone-controllers) [f80934a]
+- Choose a button that changes the profile together with Guide (tested on a Series S, with ruxone-controllers) [6498de1]
+- Side bar with the controllers, Drivers and Settings (hardware-unverified) [323f689]
+
+### Fixes
+
+- Draw no Share button on Elite controllers (hardware-unverified) [ce6f1e9]
+- Keep the keyboard focus and say more to screen readers [54a889b]
+
+<!-- commits up to 9fa6a2447bd21ba8ff0bd1816086829fdbdd8434 -->
+
 ## 0.2.0 (2026-12-30)
 
 The strength of a response curve needs ruxone-us or ruxoned 0.3.0. The install button is for Fedora 44 and 45 and was tried in virtual machines only, not yet on a real computer. Of the driver setup, only what it shows on a computer with a driver was tried on real hardware. Measuring the deadzones and the strength of a curve were tried on one Arch Linux PC with the slim receiver, a Series S and an Xbox One.
